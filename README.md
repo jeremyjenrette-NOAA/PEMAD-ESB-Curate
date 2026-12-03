@@ -34,6 +34,28 @@ curate coverage
 
 Drop `--dry-run` to write. Loading is idempotent: running it again adds nothing.
 
+## Frame index and sections
+
+```bash
+pip install -e ".[frames]"          # pyreadr, to read allimg_2026.RData
+curate init-db                      # applies 0002_frames.sql
+curate build-frames \
+  --metadata1 ~/Downloads/metadata1.csv \
+  --allimg-2026 ~/saltnoaa/PEMAD-ESB-ScalPred/data/raw/allimg_2026.RData \
+  --fixes-2026 ~/saltnoaa/PEMAD-ESB-ScalPred/data/raw/allimg_2026_position_fixes.csv
+```
+
+A tow is a run of frames with no gap over 10 minutes; a section is one hour of a tow.
+2022-2024 come from `metadata1.csv`, which is already about one frame in five; 2026 comes from
+`allimg_2026.RData`, every frame, so export 2026 sections with `--every 5` and 2022-2024 with `--every 1`
+for the same density. Times are taken from the image name: `image_timestamp` in metadata1.csv
+runs 12 hours behind it.
+
+```bash
+curate export-frames --sections chosen_sections.csv --every 5 --out frames.txt
+pemad-infer build-input --model <cascade> --habcam frames.txt --upload gs://.../inputs/<name>.json
+```
+
 ## Conventions
 
 - Labels are `Genus` or `Genus_species` from `taxa.py` (`Cancer_borealis`, `Asterias_forbesi`, ...).

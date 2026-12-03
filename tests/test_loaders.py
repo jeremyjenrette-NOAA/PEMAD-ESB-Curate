@@ -62,3 +62,19 @@ def test_build_annotation_set():
     a = next(i for i in s.images if i["imagename"] == "a.png")
     assert a["region"] == "GB" and a["rel_path"] is None   # no image_dir given
     assert len({x["source_key"] for x in s.annotations}) == len(s.annotations)
+
+
+def test_sections():
+    from pemad_esb_curate import frames as F
+    names = ["202203.20220515.040000000.1.png", "202203.20220515.040500000.2.png",
+             "202203.20220515.043000000.3.png",            # 25 min gap (> 10): new tow
+             "202203.20220515.043800000.4.png",            # 8 min into tow 2: same section
+             "202203.20220515.044400000.5.png"]            # 14 min into tow 2: next 10-min section
+    df = pd.DataFrame({"imagename": names, "lat": [41.5] * 5, "lon": [-67.5] * 5,
+                       "bottom_depth_m": [80.0] * 5, "altitude_m": [1.5] * 5,
+                       "cruise_id": ["202207"] * 5, "source": ["test"] * 5})
+    fr, tows, sec = F.build_sections(F.combine(df), gap_s=600, section_s=600)
+    assert list(fr["section_id"]) == ["2022_202203_t001_s00", "2022_202203_t001_s00",
+                                      "2022_202203_t002_s00", "2022_202203_t002_s00",
+                                      "2022_202203_t002_s01"]
+    assert len(tows) == 2 and set(sec["depth_band"]) == {"70-90"} and set(sec["region"]) == {"GB"}

@@ -108,3 +108,42 @@ def write_annotation_set(conn, s: AnnotationSet, source_file: str = None) -> Dic
                        [(dv, image_id[r["imagename"]], r["split"], r["transect_block_id"]) for r in s.splits])
         counts["split_rows"] = len(s.splits)
     return counts
+
+
+def write_frames(conn, frames, tows, sections, chunk: int = 200_000) -> Dict[str, int]:
+    """Replace the frame index for the years present, then link images to sections.
+
+    Frames go in with COPY (millions of rows). Years not in `frames` are left
+    alone, so 2026 and 2022-2024 can be loaded separately.
+    """
+    import io
+    from .frames import FRAME_COLUMNS
+
+    years = sorted(int(y) for y in frames["year"].dropna().unique())
+    with conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM frames WHERE year = ANY(%s)", (years,))
+        cur.execute("UPDATE images SET section_id = NULL WHERE year = ANY(%s)", (years,))
+        cur.execute("DELETE FROM selections WHERE section_id IN (SELECT section_id FROM sections WHERE year = ANY(%s))", (years,))
+        cur.execute("DELETE FROM sections WHERE year = ANY(%s)", (years,))
+        cur.execute("DELETE FROM tows WHERE year = ANY(%s)", (years,))
+
+        def copy(df, table, cols):
+            for start in range(0, len(df), chunk):
+                buf = io.StringIO()
+                df.iloc[start:start + chunk][cols].to_csv(buf, index=False, header=False, na_rep="\\N")
+                buf.seek(0)
+                cur.copy_expert(f"COPY {table} ({', '.join(cols)}) FROM STDIN WITH (FORMAT csv, NULL '\\N')", buf)
+
+        copy(tows, "tows", ["tow_id", "cruise_id", "year", "start_ts", "end_ts", "n_frames"])
+        copy(sections, "sections", ["section_id", "tow_id", "year", "region", "depth_band", "cell_lat",
+                                    "cell_lon", "start_ts", "end_ts", "n_frames", "lat", "lon",
+                                    "depth_median_m", "source"])
+        copy(frames, "frames", FRAME_COLUMNS)
+
+        cur.execute(r"UPDATE images SET frame_key = regexp_replace(imagename, '\.(png|tif|tiff|jpg|jpeg)$', '', 'i') "
+                    "WHERE frame_key IS NULL")
+        cur.execute("UPDATE images i SET section_id = f.section_id FROM frames f "
+                    "WHERE f.frame_key = i.frame_key AND f.year = ANY(%s)", (years,))
+        linked = cur.rowcount
+    return {"years": years, "tows": len(tows), "sections": len(sections), "frames": len(frames),
+            "images_linked": linked}
