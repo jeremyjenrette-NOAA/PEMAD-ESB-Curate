@@ -22,7 +22,20 @@ from . import geo
 
 FRAME_COLUMNS = ["frame_key", "imagename", "year", "cruise_id", "ts", "lat", "lon",
                  "bottom_depth_m", "altitude_m", "region", "depth_band", "cell_lat", "cell_lon",
-                 "tow_id", "section_id", "source"]
+                 "tow_id", "section_id", "source", "frame_stride"]
+
+# How many recorded frames each row of a source stands for. metadata1.csv is
+# the scallop model's input list, about one recorded frame in five;
+# allimg_2026 lists every frame.
+SOURCE_STRIDE = {"metadata1": 5, "allimg_2026": 1}
+
+
+def step_for(one_in: int, stride: int) -> int:
+    """Rows to step through to sample one recorded frame in `one_in`."""
+    if one_in % stride:
+        raise ValueError(f"one in {one_in} is not a whole number of steps for a source "
+                         f"that holds one frame in {stride}")
+    return one_in // stride
 
 
 def frame_key(names: pd.Series) -> pd.Series:
@@ -77,6 +90,7 @@ def combine(*frames: pd.DataFrame) -> pd.DataFrame:
     df = pd.concat(frames, ignore_index=True)
     df["frame_key"] = frame_key(df["imagename"])
     df = df.drop_duplicates("frame_key", keep="first")
+    df["frame_stride"] = df["source"].map(SOURCE_STRIDE).fillna(1).astype(int)
     df["ts"] = ts_from_names(df["frame_key"])
     df["cruise_prefix"] = df["frame_key"].str.split(".").str[0]
     df["year"] = df["ts"].dt.year.astype("Int64")
@@ -115,7 +129,8 @@ def build_sections(df: pd.DataFrame, gap_s: float = 600, section_s: float = 3600
                      start_ts=("ts", "min"), end_ts=("ts", "max"), n_frames=("frame_key", "size"),
                      lat=("lat", "mean"), lon=("lon", "mean"),
                      depth_median_m=("bottom_depth_m", "median"),
-                     source=("source", "first")).reset_index()
+                     source=("source", "first"),
+                     frame_stride=("frame_stride", "first")).reset_index()
     # majority region of each section's frames
     counts = df.groupby(["section_id", "region"]).size().reset_index(name="n")
     major = counts.sort_values("n").drop_duplicates("section_id", keep="last").set_index("section_id")["region"]
@@ -130,7 +145,9 @@ def build_sections(df: pd.DataFrame, gap_s: float = 600, section_s: float = 3600
 
 
 def summary(sections: pd.DataFrame, min_frames: int = 0) -> pd.DataFrame:
-    s = sections[sections["n_frames"] >= min_frames]
+    """Counts by year and region; `recorded` scales rows up by the source's stride."""
+    s = sections.assign(recorded=sections["n_frames"] * sections["frame_stride"])
+    s = s[s["recorded"] >= min_frames]
     return s.groupby(["year", "region", "source"]).agg(
-        tows=("tow_id", "nunique"), sections=("section_id", "size"),
-        frames=("n_frames", "sum"), median_frames=("n_frames", "median")).reset_index()
+        tows=("tow_id", "nunique"), sections=("section_id", "size"), rows=("n_frames", "sum"),
+        recorded_frames=("recorded", "sum"), median_recorded=("recorded", "median")).reset_index()

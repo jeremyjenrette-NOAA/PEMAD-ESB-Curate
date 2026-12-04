@@ -137,7 +137,7 @@ def write_frames(conn, frames, tows, sections, chunk: int = 200_000) -> Dict[str
         copy(tows, "tows", ["tow_id", "cruise_id", "year", "start_ts", "end_ts", "n_frames"])
         copy(sections, "sections", ["section_id", "tow_id", "year", "region", "depth_band", "cell_lat",
                                     "cell_lon", "start_ts", "end_ts", "n_frames", "lat", "lon",
-                                    "depth_median_m", "source"])
+                                    "depth_median_m", "source", "frame_stride"])
         copy(frames, "frames", FRAME_COLUMNS)
 
         cur.execute(r"UPDATE images SET frame_key = regexp_replace(imagename, '\.(png|tif|tiff|jpg|jpeg)$', '', 'i') "

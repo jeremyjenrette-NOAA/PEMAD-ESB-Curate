@@ -78,3 +78,42 @@ def test_sections():
                                       "2022_202203_t002_s00", "2022_202203_t002_s00",
                                       "2022_202203_t002_s01"]
     assert len(tows) == 2 and set(sec["depth_band"]) == {"70-90"} and set(sec["region"]) == {"GB"}
+
+
+def test_step_for():
+    from pemad_esb_curate.frames import step_for
+    assert step_for(50, 5) == 10 and step_for(50, 1) == 50 and step_for(5, 5) == 1
+    try:
+        step_for(7, 5)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("one in 7 cannot be drawn from a one-in-five source")
+
+
+def test_detection_label():
+    from pemad_esb_curate.ingest import detection_label
+    assert detection_label("Asterias", "vulgaris") == "Asterias_vulgaris"
+    assert detection_label("Cancer", "cancer_sp") == "Cancer"
+    assert detection_label("Cancer", "irroratus") == "Cancer_irroratus"
+    assert detection_label("Henricia", "henricia_sp") == "Henricia"
+    assert detection_label("Asterias", "tenera") == "Asterias"     # heads disagree: keep the genus
+    assert detection_label(None, None) is None
+
+
+def test_build_run_rows(tmp_path=None):
+    import json, tempfile, pathlib
+    from pemad_esb_curate import ingest
+    d = pathlib.Path(tempfile.mkdtemp())
+    m = {"run_card": "gs://x/run.json", "model_type": "star-cascade", "stereo_side": "left",
+         "images": [{"id": 1, "file_name": "202303.20230615.173047796.3825.png", "stereo_crop_x_offset": 0,
+                     "context_thumb": "context/1.jpg"}],
+         "annotations": [{"id": 1, "image_id": 1, "bbox": [10, 20, 30, 40], "score": 0.5,
+                          "genus": "Asterias", "genus_confidence": 0.9, "species": "vulgaris",
+                          "species_confidence": 0.8, "crop_thumb": "crops/1.jpg"}]}
+    (d / "manifest.json").write_text(json.dumps(m))
+    r = ingest.build_run_rows(ingest.read_manifest(d), d)
+    det = r["detections"][0]
+    assert (det["x1"], det["y1"], det["x2"], det["y2"]) == (10, 20, 40, 60)
+    assert det["probs"] == [("Asterias", 0.9), ("Asterias_vulgaris", 0.8)]
+    assert r["run"]["image_count"] == 1 and r["images"][0]["year"] == 2023

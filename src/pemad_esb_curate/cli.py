@@ -8,8 +8,12 @@ r"""`curate` command line.
     curate build-frames --metadata1 metadata1.csv \
         --allimg-2026 allimg_2026.RData --fixes-2026 allimg_2026_position_fixes.csv
                                          frame index, tows and one-hour sections
-    curate export-frames --sections sel.csv --every 5 --out frames.txt
+    curate export-frames --sections sel.csv --one-in 5 --out frames.txt
                                          image names for pemad-infer build-input --habcam
+    curate ingest-run --assets-dir <export-viewer-assets folder> --model <name> --system star
+                                         load a run's detections into the database
+    curate import-viewer-reviews --backup viewer_dev_backup.sql
+                                         bring the old Cloud SQL viewer's reviews across
 
 The database comes from --dsn or CURATE_DSN; image paths are stored relative
 to CURATE_IMAGE_ROOT.
@@ -87,18 +91,46 @@ def cmd_build_frames(args):
 
 
 def cmd_export_frames(args):
-    """Every Nth frame of the chosen sections, in time order, as .png names."""
+    """One recorded frame in N from each chosen section, in time order, as .png
+    names. N is in recorded frames whatever the source's density, so the
+    sample is equally dense across years."""
     from . import db
+    from .frames import step_for
     sections = pd.read_csv(args.sections)["section_id"].dropna().unique().tolist()
     conn = db.connect(args.dsn)
-    df = pd.read_sql("SELECT section_id, frame_key, ts FROM frames WHERE section_id = ANY(%(s)s) "
-                     "ORDER BY section_id, ts", conn, params={"s": sections})
+    df = pd.read_sql("SELECT section_id, frame_key, ts, frame_stride FROM frames "
+                     "WHERE section_id = ANY(%(s)s) ORDER BY section_id, ts", conn, params={"s": sections})
     missing = sorted(set(sections) - set(df["section_id"]))
     if missing:
         print(f"warning: {len(missing)} sections not in the frame index, e.g. {missing[:3]}")
-    df = df[df.groupby("section_id").cumcount() % args.every == 0]
+    step = df["frame_stride"].map(lambda st: step_for(args.one_in, int(st)))
+    df = df[df.groupby("section_id").cumcount() % step == 0]
     Path(args.out).write_text("\n".join(df["frame_key"] + args.ext) + "\n")
     print(f"{len(df)} frames from {df['section_id'].nunique()} sections -> {args.out}")
+
+
+def cmd_ingest_run(args):
+    from . import db, ingest
+    m = ingest.read_manifest(args.assets_dir)
+    rows = ingest.build_run_rows(m, args.assets_dir, image_root=config.image_root())
+    print(f"{rows['run']['image_count']} images, {rows['run']['detection_count']} detections "
+          f"from {m.get('run_card')}")
+    if rows["unmapped"]:
+        print(f"labels not in the taxonomy (stored without a top label): {rows['unmapped']}")
+    if args.dry_run:
+        print("dry run: nothing written")
+        return
+    print(f"written: {ingest.write_run(db.connect(args.dsn), rows, args.model, args.system)}")
+
+
+def cmd_import_viewer_reviews(args):
+    from . import db, viewer_import as V
+    rows, problems = V.old_review_rows(V.copy_blocks(args.backup))
+    print(f"{len(rows)} reviews read" + (f"; skipped: {dict(problems)}" if problems else ""))
+    if args.dry_run:
+        print("dry run: nothing written")
+        return
+    print(f"written: {V.write_reviews(db.connect(args.dsn), rows)}")
 
 
 def build_parser():
@@ -126,16 +158,30 @@ def build_parser():
     bf.add_argument("--fixes-2026", help="allimg_2026_position_fixes.csv")
     bf.add_argument("--gap-s", type=float, default=600, help="a gap longer than this starts a new tow")
     bf.add_argument("--section-s", type=float, default=3600, help="section length in seconds")
-    bf.add_argument("--min-frames", type=int, default=500, help="only for the printed summary")
+    bf.add_argument("--min-frames", type=int, default=2500,
+                    help="recorded frames a section needs to be shown in the printed summary")
     bf.add_argument("--dry-run", action="store_true")
     bf.set_defaults(func=cmd_build_frames)
 
     ef = sub.add_parser("export-frames", help="image list for chosen sections, for pemad-infer")
     ef.add_argument("--sections", required=True, help="CSV with a section_id column")
-    ef.add_argument("--every", type=int, default=5, help="keep every Nth frame of each section")
+    ef.add_argument("--one-in", type=int, default=5,
+                    help="keep one recorded frame in N (a multiple of 5 works for every source)")
     ef.add_argument("--ext", default=".png", help="extension the bucket uses")
     ef.add_argument("--out", required=True)
     ef.set_defaults(func=cmd_export_frames)
+
+    ir = sub.add_parser("ingest-run", help="load an export-viewer-assets folder")
+    ir.add_argument("--assets-dir", required=True, help="folder with manifest.json, crops/, context/")
+    ir.add_argument("--model", required=True, help="model name, e.g. 24star_yolo12m_gcp_20261001_184534")
+    ir.add_argument("--system", required=True, choices=["crab", "star"])
+    ir.add_argument("--dry-run", action="store_true")
+    ir.set_defaults(func=cmd_ingest_run)
+
+    iv = sub.add_parser("import-viewer-reviews", help="reviews from a viewer_dev pg_dump file")
+    iv.add_argument("--backup", required=True, help="the .sql dump of the old viewer database")
+    iv.add_argument("--dry-run", action="store_true")
+    iv.set_defaults(func=cmd_import_viewer_reviews)
 
     sub.add_parser("coverage", help="annotation counts by system, region, year and label").set_defaults(
         func=cmd_coverage)
