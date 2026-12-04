@@ -117,3 +117,16 @@ def test_build_run_rows(tmp_path=None):
     assert (det["x1"], det["y1"], det["x2"], det["y2"]) == (10, 20, 40, 60)
     assert det["probs"] == [("Asterias", 0.9), ("Asterias_vulgaris", 0.8)]
     assert r["run"]["image_count"] == 1 and r["images"][0]["year"] == 2023
+
+
+def test_tree_probs():
+    from pemad_esb_curate.ingest import tree_probs
+    star = tree_probs({"Asterias": 0.7, "Astropecten": 0.2, "Henricia": 0.1},
+                      {"forbesi": 0.2, "vulgaris": 0.6, "americanus": 0.1, "henricia_sp": 0.1})
+    d = dict(star)
+    assert d["Asterias"] == 0.7 and "Henricia_sp" not in d and "Henricia" in d
+    assert abs(d["Asterias_forbesi"] - 0.25) < 1e-9 and abs(d["Asterias_vulgaris"] - 0.75) < 1e-9
+    assert d["Astropecten_americanus"] == 1.0
+    crab = dict(tree_probs({"Cancer": 1.0}, {"jonah_crab": 0.1, "rock_crab": 0.3, "cancer_sp": 0.6}))
+    assert abs(crab["Cancer_borealis"] - 0.25) < 1e-9 and abs(crab["Cancer_irroratus"] - 0.75) < 1e-9
+    assert set(crab) == {"Cancer", "Cancer_borealis", "Cancer_irroratus"}

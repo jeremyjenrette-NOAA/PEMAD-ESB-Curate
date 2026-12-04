@@ -8,7 +8,12 @@ image's `stereo_crop_x_offset` to map back to the full frame.
 
 Older runs carry only the top genus and species with their confidences, so
 `detection_probs` gets two rows per detection and `runs.probs_complete` stays
-FALSE. Runs from the updated cascade carry every node.
+FALSE. Runs from the updated cascade also carry `genus_all_probs` and
+`species_all_probs` (each head's full softmax, keyed by taxonomy name); those
+are stored as the tree: every genus probability, and for each genus the
+probability of each resolvable species *given that genus* (the species head's
+mass on that genus's species, renormalized). Genus-only placeholders such as
+`cancer_sp` are not species, so they are left out of the conditional.
 """
 from __future__ import annotations
 
@@ -40,6 +45,25 @@ def detection_label(genus: Optional[str], species: Optional[str]) -> Optional[st
     return taxa.normalize_label(genus) if genus else None
 
 
+def tree_probs(genus_all: Dict[str, float], species_all: Dict[str, float]) -> List:
+    """Full softmaxes -> [(label, prob)]: p(genus) for every genus, and
+    p(species | genus) over each genus's resolvable species."""
+    out, by_genus = [], {}
+    for name, p in (genus_all or {}).items():
+        lab = taxa.normalize_label(name)
+        if lab and "_" not in lab:
+            out.append((lab, float(p)))
+    for name, p in (species_all or {}).items():
+        lab = taxa.normalize_label(name)
+        if lab and "_" in lab:                    # a real species, not a genus-only placeholder
+            by_genus.setdefault(lab.split("_")[0], []).append((lab, float(p)))
+    for genus, items in by_genus.items():
+        total = sum(p for _, p in items)
+        if total > 0:
+            out.extend((lab, p / total) for lab, p in items)
+    return out
+
+
 def build_run_rows(m: Dict, assets_dir, image_root: Optional[Path] = None) -> Dict:
     """Pure function: manifest -> rows for runs, images, run_images, detections, probs."""
     assets_dir = Path(assets_dir)
@@ -67,7 +91,7 @@ def build_run_rows(m: Dict, assets_dir, image_root: Optional[Path] = None) -> Di
         images.append({"imagename": name, "year": p["year"], "ts": p["ts"]})
         run_images.append({"imagename": name, "stereo_crop_x_offset": im.get("stereo_crop_x_offset") or 0,
                            "context_path": im.get("context_thumb")})
-    detections, unmapped = [], {}
+    detections, unmapped, full = [], {}, 0
     for a in m.get("annotations", []):
         x, y, w, h = a["bbox"]
         label = detection_label(a.get("genus"), a.get("species"))
@@ -75,16 +99,21 @@ def build_run_rows(m: Dict, assets_dir, image_root: Optional[Path] = None) -> Di
             key = f"{a.get('genus')}/{a.get('species')}"
             unmapped[key] = unmapped.get(key, 0) + 1
         genus_label = taxa.normalize_label(a.get("genus")) if a.get("genus") else None
-        probs = []
-        if genus_label and a.get("genus_confidence") is not None:
-            probs.append((genus_label, float(a["genus_confidence"])))
-        if label and label != genus_label and a.get("species_confidence") is not None:
-            probs.append((label, float(a["species_confidence"])))
+        if a.get("genus_all_probs") or a.get("species_all_probs"):
+            probs = tree_probs(a.get("genus_all_probs"), a.get("species_all_probs"))
+            full += 1
+        else:
+            probs = []
+            if genus_label and a.get("genus_confidence") is not None:
+                probs.append((genus_label, float(a["genus_confidence"])))
+            if label and label != genus_label and a.get("species_confidence") is not None:
+                probs.append((label, float(a["species_confidence"])))
         detections.append({
             "manifest_id": a["id"], "imagename": id_to_name[a["image_id"]],
             "x1": x, "y1": y, "x2": x + w, "y2": y + h, "det_conf": float(a["score"]),
             "label": label, "crop_path": a.get("crop_thumb"), "probs": probs,
         })
+    run["probs_complete"] = bool(detections) and full == len(detections)
     return {"run": run, "images": images, "run_images": run_images, "detections": detections,
             "unmapped": unmapped}
 
@@ -111,7 +140,7 @@ def write_run(conn, rows: Dict, model_name: str, system: str) -> Dict:
                                  image_count, detection_count, probs_complete)
                VALUES (%(model_id)s, %(run_card_uri)s, %(run_card_sha1)s, %(run_card)s, %(created_at)s,
                        %(assets_dir)s, %(model_type)s, %(stereo_side)s, %(input_file_uri)s,
-                       %(output_file_uri)s, %(yaml_config)s, %(image_count)s, %(detection_count)s, FALSE)
+                       %(output_file_uri)s, %(yaml_config)s, %(image_count)s, %(detection_count)s, %(probs_complete)s)
                RETURNING run_id""", {**r, "model_id": model_id})
         run_id = cur.fetchone()[0]
 
