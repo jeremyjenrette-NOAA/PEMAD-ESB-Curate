@@ -210,10 +210,15 @@ def crop(det_id: int):
 
 @app.get("/media/context/{run_id}/{image_id}", include_in_schema=False)
 def context(run_id: int, image_id: int):
-    r = _rows("SELECT ri.context_path, r.assets_dir FROM run_images ri JOIN runs r USING (run_id) "
-              "WHERE ri.run_id = %(r)s AND ri.image_id = %(i)s", {"r": run_id, "i": image_id})
+    # this run's thumbnail first; otherwise any run's thumbnail of the same eye of
+    # the same frame (exports with --context-for detections skip empty images)
+    r = _rows("""SELECT ri.context_path, r.assets_dir FROM run_images ri JOIN runs r USING (run_id)
+                 WHERE ri.image_id = %(i)s AND ri.context_path IS NOT NULL
+                   AND ri.stereo_crop_x_offset = (SELECT stereo_crop_x_offset FROM run_images
+                                                  WHERE run_id = %(r)s AND image_id = %(i)s)
+                 ORDER BY (ri.run_id = %(r)s) DESC, ri.run_id DESC LIMIT 1""", {"r": run_id, "i": image_id})
     if not r:
-        raise HTTPException(404, "image not in that run")
+        raise HTTPException(404, "no context thumbnail for this image in any run")
     return _file(r[0]["context_path"], r[0]["assets_dir"])
 
 

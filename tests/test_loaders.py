@@ -130,3 +130,14 @@ def test_tree_probs():
     crab = dict(tree_probs({"Cancer": 1.0}, {"jonah_crab": 0.1, "rock_crab": 0.3, "cancer_sp": 0.6}))
     assert abs(crab["Cancer_borealis"] - 0.25) < 1e-9 and abs(crab["Cancer_irroratus"] - 0.75) < 1e-9
     assert set(crab) == {"Cancer", "Cancer_borealis", "Cancer_irroratus"}
+
+
+def test_habcam_uri_and_class_names():
+    from pemad_esb_curate.export import _habcam_uri, CLASS_NAME
+    from pemad_esb_curate import taxa
+    base = "gs://b/Images"
+    assert _habcam_uri("202203.20220515.060000190.43115.png", base) == \
+        "gs://b/Images/2022/202205/20220515/20220515_06/20220515_0600/202203.20220515.060000190.43115.png"
+    assert _habcam_uri("202303.20230615.173047796.3825.png", base).endswith("20230615_17/20230615_1730/202303.20230615.173047796.3825.png")
+    assert set(CLASS_NAME) <= set(taxa.labels())          # every mapped label exists
+    assert CLASS_NAME["Cancer"] == "cancer_sp" and CLASS_NAME["Henricia"] == "henricia"

@@ -17,6 +17,8 @@ r"""`curate` command line.
     curate backfill                      fill run image sizes for runs ingested before 0004
     curate serve [--port 8001]           the review labeler, at http://localhost:8001
     curate snapshot                      dump the database to runs/curate_<time>.dump (for sharing or backup)
+    curate export-training --system star --out-dir runs/export_star_<date> [--base-dataset star24]
+                                         groundtruth + dataset_split CSVs for ScalTrain
 
 The database comes from --dsn or CURATE_DSN; image paths are stored relative
 to CURATE_IMAGE_ROOT.
@@ -161,6 +163,17 @@ def cmd_snapshot(args):
     print(f"snapshot: {out} ({out.stat().st_size / 1e6:.1f} MB)")
 
 
+def cmd_export_training(args):
+    from . import db
+    from .export import export_training
+    counts = export_training(db.connect(args.dsn), args.system, args.out_dir,
+                             base_dataset=args.base_dataset, habcam_base=args.habcam_base)
+    print(f"export to {args.out_dir}: {counts}")
+    if counts["unassigned_split"]:
+        print(f"note: {counts['unassigned_split']} newly complete images have split 'unassigned'; "
+              f"place them (transect-block rule) before training")
+
+
 def build_parser():
     p = argparse.ArgumentParser(prog="curate", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -222,6 +235,14 @@ def build_parser():
     sn = sub.add_parser("snapshot", help="dump the database to a file")
     sn.add_argument("--out-dir", default="runs", help="folder for the dump (default: runs/, not committed)")
     sn.set_defaults(func=cmd_snapshot)
+
+    et = sub.add_parser("export-training", help="training CSVs for ScalTrain from the database")
+    et.add_argument("--system", required=True, choices=["crab", "star"])
+    et.add_argument("--out-dir", required=True)
+    et.add_argument("--base-dataset", help="dataset version whose splits are kept, e.g. crab2226 or star24")
+    et.add_argument("--habcam-base", default="gs://nmfs-dev-uc1-landing-bucket/NEFSC/HabCam Survey/habcam/proc/Images",
+                    help="landing-bucket root for images_to_fetch (empty string: bare image names)")
+    et.set_defaults(func=cmd_export_training)
 
     sub.add_parser("coverage", help="annotation counts by system, region, year and label").set_defaults(
         func=cmd_coverage)

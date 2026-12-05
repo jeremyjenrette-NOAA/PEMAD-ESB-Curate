@@ -203,7 +203,7 @@
     const boxStyle = b => `left:${pct(b.x1, W)};top:${pct(b.y1, H)};width:${pct(b.x2 - b.x1, W)};height:${pct(b.y2 - b.y1, H)}`;
     const others = d.same_image.filter(o => o.run_id === d.run_id)
       .map(o => `<div class="box other" style="${boxStyle(o)}"></div>`).join("");
-    const ctx = d.context_path ? `<div id="ctxwrap"><img src="/media/context/${d.run_id}/${d.image_id}" alt="context">
+    const ctx = d.eye_width || d.context_path ? `<div id="ctxwrap"><img src="/media/context/${d.run_id}/${d.image_id}" alt="context">
         ${W ? `<div class="box" style="${boxStyle(d)}"></div>${others}` : ""}</div>
         ${W ? "" : '<div style="color:var(--quiet)">image size unknown: run curate backfill to draw boxes</div>'}` : "<p>No context image.</p>";
     const genusP = {}; d.probs.filter(p => p.rank === "genus").forEach(p => genusP[p.genus] = +p.prob);
