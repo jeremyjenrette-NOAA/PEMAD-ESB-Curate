@@ -90,7 +90,8 @@ def build_run_rows(m: Dict, assets_dir, image_root: Optional[Path] = None) -> Di
         p = parse_imagename(name)
         images.append({"imagename": name, "year": p["year"], "ts": p["ts"]})
         run_images.append({"imagename": name, "stereo_crop_x_offset": im.get("stereo_crop_x_offset") or 0,
-                           "context_path": im.get("context_thumb")})
+                           "context_path": im.get("context_thumb"),
+                           "width": im.get("width"), "height": im.get("height")})
     detections, unmapped, full = [], {}, 0
     for a in m.get("annotations", []):
         x, y, w, h = a["bbox"]
@@ -162,9 +163,10 @@ def write_run(conn, rows: Dict, model_name: str, system: str) -> Dict:
         with_meta = cur.rowcount
         cur.execute("SELECT imagename, image_id FROM images WHERE imagename = ANY(%s)", (names,))
         iid = dict(cur.fetchall())
-        execute_values(cur, "INSERT INTO run_images (run_id, image_id, stereo_crop_x_offset, context_path) VALUES %s",
-                       [(run_id, iid[x["imagename"]], x["stereo_crop_x_offset"], x["context_path"])
-                        for x in rows["run_images"]], page_size=2000)
+        execute_values(cur, "INSERT INTO run_images (run_id, image_id, stereo_crop_x_offset, context_path, "
+                            "width, height) VALUES %s",
+                       [(run_id, iid[x["imagename"]], x["stereo_crop_x_offset"], x["context_path"],
+                         x.get("width"), x.get("height")) for x in rows["run_images"]], page_size=2000)
 
         dets = rows["detections"]
         new_ids = execute_values(

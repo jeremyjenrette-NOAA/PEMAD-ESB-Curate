@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Curate labeler</title>
+<style>
+  :root { --bg:#f6f6f4; --card:#fff; --ink:#1d1d1b; --quiet:#6b6b66; --line:#dcdcd6;
+          --ok:#2e7d4f; --bad:#b3261e; --warn:#a15c00; --acc:#2f5bd3; --pick:#e8eefc; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif; background:var(--bg); color:var(--ink); }
+  header { position:sticky; top:0; z-index:5; background:var(--card); border-bottom:1px solid var(--line);
+           padding:10px 16px; display:flex; flex-wrap:wrap; gap:10px 14px; align-items:end; }
+  header label { display:flex; flex-direction:column; font-size:12px; color:var(--quiet); gap:2px; }
+  select, input, button { font:inherit; padding:4px 6px; border:1px solid var(--line); border-radius:6px; background:#fff; }
+  button { cursor:pointer; } button.primary { background:var(--acc); color:#fff; border-color:var(--acc); }
+  #status { margin-left:auto; color:var(--quiet); }
+  #keys { padding:6px 16px; font-size:12px; color:var(--quiet); border-bottom:1px solid var(--line); background:#fbfbf9; }
+  #keys b { color:var(--ink); }
+  main { display:flex; }
+  #grid { flex:1; display:grid; grid-template-columns:repeat(auto-fill,minmax(170px,1fr)); gap:10px; padding:14px 16px; align-content:start; }
+  .card { background:var(--card); border:2px solid transparent; border-radius:8px; overflow:hidden; cursor:pointer;
+          box-shadow:0 0 0 1px var(--line); }
+  .card.focus { border-color:var(--acc); }
+  .card.sel { background:var(--pick); }
+  .card img { width:100%; height:150px; object-fit:contain; background:#111; display:block; }
+  .card .meta { padding:6px 8px; font-size:12px; }
+  .lab { font-weight:600; } .conf { color:var(--quiet); float:right; }
+  .other { color:var(--warn); }
+  .badge { display:inline-block; margin-top:3px; padding:0 6px; border-radius:9px; font-size:11px; color:#fff; }
+  .b-confirmed { background:var(--ok); } .b-rejected { background:var(--bad); }
+  .b-relabeled { background:var(--acc); } .b-uncertain { background:var(--warn); }
+  #more { grid-column:1/-1; margin:6px auto 20px; }
+  aside { width:460px; border-left:1px solid var(--line); background:var(--card); padding:14px 16px;
+          height:calc(100vh - 92px); position:sticky; top:92px; overflow:auto; display:none; }
+  aside.open { display:block; }
+  #ctxwrap { position:relative; width:100%; background:#111; }
+  #ctxwrap img { width:100%; display:block; }
+  #ctxwrap .box { position:absolute; border:2px solid #ffd400; pointer-events:none; }
+  #ctxwrap .box.other { border-color:#7fd3ff; border-style:dashed; }
+  table { border-collapse:collapse; width:100%; font-size:12px; margin:6px 0 12px; }
+  td, th { border-bottom:1px solid var(--line); padding:3px 4px; text-align:left; }
+  th { color:var(--quiet); font-weight:500; }
+  h3 { font-size:13px; margin:14px 0 4px; }
+  .bar { display:inline-block; height:8px; background:var(--acc); border-radius:2px; vertical-align:middle; }
+  #toast { position:fixed; bottom:16px; left:50%; transform:translateX(-50%); background:#222; color:#fff;
+           padding:8px 14px; border-radius:8px; display:none; z-index:20; }
+</style>
+</head>
+<body>
+<header>
+  <label>Reviewer <input id="reviewer" size="18" placeholder="name or email"></label>
+  <label>Run <select id="run"></select></label>
+  <label>Compare with run <select id="compare"><option value="">(none)</option></select></label>
+  <label>Predicted label <select id="label"><option value="">(any)</option></select></label>
+  <label>Status <select id="statusSel"><option value="unreviewed">unreviewed</option>
+      <option value="reviewed">reviewed</option><option value="all">all</option></select></label>
+  <label>Score from <input id="minScore" type="number" min="0" max="1" step="0.05" value="0" style="width:70px"></label>
+  <label>Sort <select id="sort"><option value="score_desc">score, high first</option>
+      <option value="score_asc">score, low first</option><option value="image">by image</option>
+      <option value="random">random</option></select></label>
+  <button class="primary" id="load">Load</button>
+  <span id="status"></span>
+</header>
+<div id="keys">Keys: <b>←→↑↓</b> move · <b>C</b> confirm · <b>X</b> reject · <b>U</b> uncertain ·
+  <b>1–9</b> relabel (<span id="labelKeys"></span>) · <b>Space</b> select · <b>A</b> select all ·
+  <b>Enter</b> details · <b>Esc</b> close. With cards selected, a key applies to all of them.</div>
+<main>
+  <section id="grid"></section>
+  <aside id="detail"></aside>
+</main>
+<div id="toast"></div>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const state = { meta: null, items: [], total: 0, focus: 0, selected: new Set(), relabelKeys: [] };
+  const store = {
+    get(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } },
+    set(k, v) { try { window.localStorage.setItem(k, v); } catch (e) { /* storage unavailable */ } },
+  };
+
+  function toast(msg, err) {
+    const t = $("toast"); t.textContent = msg; t.style.background = err ? "#b3261e" : "#222";
+    t.style.display = "block"; clearTimeout(t._h); t._h = setTimeout(() => t.style.display = "none", 2200);
+  }
+  async function api(path, opts) {
+    const r = await fetch(path, opts);
+    if (!r.ok) { let m = r.statusText; try { m = (await r.json()).detail || m; } catch (e) {} throw new Error(m); }
+    return r.json();
+  }
+  function currentRun() { return state.meta.runs.find(r => String(r.run_id) === $("run").value); }
+
+  function fillLabels() {
+    const run = currentRun(); const sys = run ? run.system : null;
+    const taxa = state.meta.taxa.filter(t => !sys || t.system === sys);
+    const sel = $("label"), keep = sel.value;
+    sel.innerHTML = '<option value="">(any)</option>' +
+      taxa.map(t => `<option value="${t.label}">${t.label}${t.rank === "genus" ? " (genus)" : ""}</option>`).join("");
+    sel.value = taxa.some(t => t.label === keep) ? keep : "";
+    state.relabelKeys = taxa.map(t => t.label).slice(0, 9);
+    $("labelKeys").textContent = state.relabelKeys.map((l, i) => `${i + 1} ${l}`).join(", ");
+  }
+
+  async function init() {
+    $("reviewer").value = store.get("curate.reviewer") || "";
+    $("reviewer").addEventListener("change", e => store.set("curate.reviewer", e.target.value.trim()));
+    state.meta = await api("/api/meta");
+    const opts = state.meta.runs.map(r =>
+      `<option value="${r.run_id}">#${r.run_id} ${r.model_name || "?"} · ${r.system || "?"} · ${r.detection_count} det · ${r.reviewed} reviewed</option>`).join("");
+    $("run").innerHTML = opts; $("compare").innerHTML = '<option value="">(none)</option>' + opts;
+    const last = store.get("curate.run"); if (last && state.meta.runs.some(r => String(r.run_id) === last)) $("run").value = last;
+    $("run").addEventListener("change", () => { store.set("curate.run", $("run").value); fillLabels(); });
+    fillLabels();
+    $("load").addEventListener("click", () => load(false));
+    document.addEventListener("keydown", onKey);
+    load(false);
+  }
+
+  function query(offset) {
+    const p = new URLSearchParams({ run_id: $("run").value, status: $("statusSel").value,
+      min_score: $("minScore").value || 0, sort: $("sort").value, offset, limit: 120 });
+    if ($("compare").value) p.set("compare_run_id", $("compare").value);
+    if ($("label").value) p.set("label", $("label").value);
+    return "/api/detections?" + p;
+  }
+  async function load(append) {
+    try {
+      const res = await api(query(append ? state.items.length : 0));
+      state.items = append ? state.items.concat(res.items) : res.items;
+      state.total = res.total; if (!append) { state.focus = 0; state.selected.clear(); closeDetail(); }
+      render();
+    } catch (e) { toast(e.message, true); }
+  }
+
+  function card(it, i) {
+    const lab = it.decision === "relabeled" ? it.corrected_label : it.pred_label;
+    const badge = it.decision ? `<span class="badge b-${it.decision}">${it.decision}</span>` : "";
+    const other = it.other_label !== undefined ? `<div class="other">other run: ${it.other_label || "–"}</div>` : "";
+    return `<div class="card${i === state.focus ? " focus" : ""}${state.selected.has(it.det_id) ? " sel" : ""}" data-i="${i}">
+      <img loading="lazy" src="/media/crop/${it.det_id}" alt="crop ${it.det_id}">
+      <div class="meta"><span class="lab">${lab || "(no label)"}</span><span class="conf">${(+it.det_conf).toFixed(2)}</span>
+      ${other}<div style="color:var(--quiet)">${it.year || ""} ${it.region || ""} · #${it.det_id}</div>${badge}</div></div>`;
+  }
+  function render() {
+    const g = $("grid");
+    g.innerHTML = state.items.map(card).join("") +
+      (state.items.length < state.total ? '<button id="more">Load more</button>' : "");
+    g.querySelectorAll(".card").forEach(c => {
+      c.addEventListener("click", () => { state.focus = +c.dataset.i; render(); openDetail(); });
+    });
+    const m = $("more"); if (m) m.addEventListener("click", () => load(true));
+    $("status").textContent = `${state.items.length} of ${state.total} shown · ${state.selected.size} selected`;
+    const f = g.querySelector(".card.focus"); if (f) f.scrollIntoView({ block: "nearest" });
+  }
+
+  function targets() {
+    if (state.selected.size) return [...state.selected];
+    const it = state.items[state.focus]; return it ? [it.det_id] : [];
+  }
+  async function decide(decision, corrected_label) {
+    const reviewer = $("reviewer").value.trim();
+    if (!reviewer) { toast("Enter a reviewer name first", true); $("reviewer").focus(); return; }
+    const ids = targets(); if (!ids.length) return;
+    try {
+      await api("/api/reviews", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ det_ids: ids, decision, corrected_label: corrected_label || null, reviewer }) });
+      state.items.forEach(it => { if (ids.includes(it.det_id)) { it.decision = decision; it.corrected_label = corrected_label || null; } });
+      state.selected.clear();
+      toast(`${decision}${corrected_label ? " → " + corrected_label : ""}: ${ids.length}`);
+      if (state.focus < state.items.length - 1) state.focus += ids.length > 1 ? 0 : 1;
+      render(); if ($("detail").classList.contains("open")) openDetail();
+    } catch (e) { toast(e.message, true); }
+  }
+
+  function onKey(e) {
+    if (["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName)) return;
+    const cols = Math.max(1, Math.round($("grid").clientWidth / 180));
+    const k = e.key.toLowerCase(); const n = state.items.length; if (!n) return;
+    const move = d => { state.focus = Math.min(n - 1, Math.max(0, state.focus + d)); render();
+                        if ($("detail").classList.contains("open")) openDetail(); };
+    if (k === "arrowright") { e.preventDefault(); move(1); }
+    else if (k === "arrowleft") { e.preventDefault(); move(-1); }
+    else if (k === "arrowdown") { e.preventDefault(); move(cols); }
+    else if (k === "arrowup") { e.preventDefault(); move(-cols); }
+    else if (k === " ") { e.preventDefault(); const id = state.items[state.focus].det_id;
+      state.selected.has(id) ? state.selected.delete(id) : state.selected.add(id); render(); }
+    else if (k === "a") { state.items.forEach(it => state.selected.add(it.det_id)); render(); }
+    else if (k === "c") decide("confirmed");
+    else if (k === "x") decide("rejected");
+    else if (k === "u") decide("uncertain");
+    else if (/^[1-9]$/.test(k) && state.relabelKeys[+k - 1]) decide("relabeled", state.relabelKeys[+k - 1]);
+    else if (k === "enter") openDetail();
+    else if (k === "escape") { state.selected.clear(); closeDetail(); render(); }
+  }
+
+  function closeDetail() { $("detail").classList.remove("open"); }
+  async function openDetail() {
+    const it = state.items[state.focus]; if (!it) return;
+    const d = await api(`/api/detections/${it.det_id}`);
+    const W = d.eye_width || 0, H = d.eye_height || 0;
+    const pct = (v, total) => total ? (100 * v / total).toFixed(2) + "%" : "0";
+    const boxStyle = b => `left:${pct(b.x1, W)};top:${pct(b.y1, H)};width:${pct(b.x2 - b.x1, W)};height:${pct(b.y2 - b.y1, H)}`;
+    const others = d.same_image.filter(o => o.run_id === d.run_id)
+      .map(o => `<div class="box other" style="${boxStyle(o)}"></div>`).join("");
+    const ctx = d.context_path ? `<div id="ctxwrap"><img src="/media/context/${d.run_id}/${d.image_id}" alt="context">
+        ${W ? `<div class="box" style="${boxStyle(d)}"></div>${others}` : ""}</div>
+        ${W ? "" : '<div style="color:var(--quiet)">image size unknown: run curate backfill to draw boxes</div>'}` : "<p>No context image.</p>";
+    const genusP = {}; d.probs.filter(p => p.rank === "genus").forEach(p => genusP[p.genus] = +p.prob);
+    const probs = d.probs.filter(p => p.rank === "genus" || (genusP[p.genus] ?? 1) >= 0.01).map(p => `<tr><td>${p.rank === "genus" ? "<b>" + p.label + "</b>" : "&nbsp;&nbsp;" + p.label}</td>
+        <td>${p.rank === "genus" ? "p(genus)" : "p(species | genus)"}</td>
+        <td><span class="bar" style="width:${Math.round(80 * p.prob)}px"></span> ${(+p.prob).toFixed(3)}</td></tr>`).join("");
+    const hist = d.history.length ? d.history.map(h => `<tr><td>${h.decision}${h.corrected_label ? " → " + h.corrected_label : ""}</td>
+        <td>${h.reviewer}</td><td>${(h.reviewed_at || "").slice(0, 16).replace("T", " ")}</td></tr>`).join("")
+        : '<tr><td colspan="3" style="color:var(--quiet)">not reviewed</td></tr>';
+    const same = d.same_image.map(o => `<tr><td>#${o.run_id}</td><td>${o.pred_label || "–"}</td><td>${(+o.det_conf).toFixed(2)}</td>
+        <td>${o.decision || ""}</td></tr>`).join("") || '<tr><td colspan="4" style="color:var(--quiet)">none</td></tr>';
+    $("detail").innerHTML = `<div style="display:flex;justify-content:space-between"><b>#${d.det_id} · ${d.pred_label || "(no label)"}</b>
+        <button id="closeDetail">Close</button></div>
+      <div style="color:var(--quiet);margin:2px 0 8px">${d.imagename}<br>${d.year || ""} ${d.region || ""} · run #${d.run_id} ${d.model_name || ""} · detector ${(+d.det_conf).toFixed(3)}</div>
+      ${ctx}
+      <h3>Classifier probabilities</h3><table>${probs || '<tr><td style="color:var(--quiet)">none stored</td></tr>'}</table>
+      <h3>Review history</h3><table>${hist}</table>
+      <h3>Other detections on this image</h3><table><tr><th>run</th><th>label</th><th>score</th><th>review</th></tr>${same}</table>`;
+    $("detail").classList.add("open");
+    $("closeDetail").addEventListener("click", closeDetail);
+  }
+
+  init().catch(e => toast(e.message, true));
+})();
+</script>
+</body>
+</html>

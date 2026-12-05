@@ -14,6 +14,9 @@ r"""`curate` command line.
                                          load a run's detections into the database
     curate import-viewer-reviews --backup viewer_dev_backup.sql
                                          bring the old Cloud SQL viewer's reviews across
+    curate backfill                      fill run image sizes for runs ingested before 0004
+    curate serve [--port 8001]           the review labeler, at http://localhost:8001
+    curate snapshot                      dump the database to runs/curate_<time>.dump (for sharing or backup)
 
 The database comes from --dsn or CURATE_DSN; image paths are stored relative
 to CURATE_IMAGE_ROOT.
@@ -133,6 +136,31 @@ def cmd_import_viewer_reviews(args):
     print(f"written: {V.write_reviews(db.connect(args.dsn), rows)}")
 
 
+def cmd_backfill(args):
+    from . import backfill, db
+    print(f"run image sizes filled: {backfill.run_image_sizes(db.connect(args.dsn))}")
+
+
+def cmd_serve(args):
+    import os
+    import uvicorn
+    if args.dsn:
+        os.environ["CURATE_DSN"] = args.dsn
+    print(f"labeler at http://{args.host}:{args.port}  (database {config.dsn()}, images {config.image_root()})")
+    uvicorn.run("pemad_esb_curate.labeler.app:app", host=args.host, port=args.port, reload=False)
+
+
+def cmd_snapshot(args):
+    """pg_dump in custom format: compact, restorable with pg_restore into any Postgres."""
+    import subprocess
+    from datetime import datetime
+    out = Path(args.out_dir) / f"curate_{datetime.now():%Y%m%d_%H%M%S}.dump"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["pg_dump", "--format=custom", "--no-owner", "--no-privileges",
+                    "--dbname", args.dsn or config.dsn(), "--file", str(out)], check=True)
+    print(f"snapshot: {out} ({out.stat().st_size / 1e6:.1f} MB)")
+
+
 def build_parser():
     p = argparse.ArgumentParser(prog="curate", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -182,6 +210,18 @@ def build_parser():
     iv.add_argument("--backup", required=True, help="the .sql dump of the old viewer database")
     iv.add_argument("--dry-run", action="store_true")
     iv.set_defaults(func=cmd_import_viewer_reviews)
+
+    sub.add_parser("backfill", help="fill run image sizes for runs ingested before 0004").set_defaults(
+        func=cmd_backfill)
+
+    sv = sub.add_parser("serve", help="run the review labeler")
+    sv.add_argument("--host", default="127.0.0.1")
+    sv.add_argument("--port", type=int, default=8001)
+    sv.set_defaults(func=cmd_serve)
+
+    sn = sub.add_parser("snapshot", help="dump the database to a file")
+    sn.add_argument("--out-dir", default="runs", help="folder for the dump (default: runs/, not committed)")
+    sn.set_defaults(func=cmd_snapshot)
 
     sub.add_parser("coverage", help="annotation counts by system, region, year and label").set_defaults(
         func=cmd_coverage)
