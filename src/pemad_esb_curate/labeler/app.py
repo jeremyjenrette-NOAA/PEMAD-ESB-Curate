@@ -87,10 +87,12 @@ def detections(run_id: Optional[int] = None, compare_run_id: Optional[int] = Non
         where.append("q.system = %(system)s"); p["system"] = system
     if label:   # a genus matches its own label and all its species
         where.append("(q.pred_label = %(label)s OR q.pred_genus = %(label)s)"); p["label"] = label
+    # "reviewed" means the box is already labeled in any run: a review of an
+    # overlapping detection, or an overlapping accepted annotation (detection_known)
     if status == "unreviewed":
-        where.append("q.decision IS NULL")
+        where.append("k.known_decision IS NULL AND k.ann_label IS NULL")
     elif status == "reviewed":
-        where.append("q.decision IS NOT NULL")
+        where.append("(k.known_decision IS NOT NULL OR k.ann_label IS NOT NULL)")
     if year is not None:
         where.append("q.year = %(year)s"); p["year"] = year
     if region:
@@ -104,9 +106,11 @@ def detections(run_id: Optional[int] = None, compare_run_id: Optional[int] = Non
                     AND o.pred_label IS DISTINCT FROM q.pred_label"""
         other_cols = ", o.det_id AS other_det_id, o.pred_label AS other_label"
         p["compare_run_id"] = compare_run_id
-    base = f"FROM detection_queue q {join} WHERE {' AND '.join(where)}"
+    base = (f"FROM detection_queue q JOIN detection_known k ON k.det_id = q.det_id {join} "
+            f"WHERE {' AND '.join(where)}")
     total = _rows(f"SELECT count(*) AS n {base}", p)[0]["n"]
-    items = _rows(f"SELECT q.* {other_cols} {base} ORDER BY {SORTS.get(sort, SORTS['score_desc'])}, q.det_id "
+    items = _rows(f"SELECT q.*, k.known_decision, k.known_label, k.known_run_id, k.ann_label, k.ann_source "
+                  f"{other_cols} {base} ORDER BY {SORTS.get(sort, SORTS['score_desc'])}, q.det_id "
                   f"LIMIT %(limit)s OFFSET %(offset)s", p)
     return {"total": total, "items": items}
 

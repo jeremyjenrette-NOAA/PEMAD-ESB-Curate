@@ -133,7 +133,9 @@
 
   function card(it, i) {
     const lab = it.decision === "relabeled" ? it.corrected_label : it.pred_label;
-    const badge = it.decision ? `<span class="badge b-${it.decision}">${it.decision}</span>` : "";
+    const badge = it.decision ? `<span class="badge b-${it.decision}">${it.decision}</span>`
+      : it.known_decision ? `<span class="badge b-${it.known_decision}" title="reviewed in run #${it.known_run_id}">${it.known_decision}${it.known_label ? " · " + it.known_label : ""} (run #${it.known_run_id})</span>`
+      : it.ann_label ? `<span class="badge b-confirmed" title="${it.ann_source}">annotated · ${it.ann_label}</span>` : "";
     const other = it.other_label !== undefined ? `<div class="other">other run: ${it.other_label || "–"}</div>` : "";
     return `<div class="card${i === state.focus ? " focus" : ""}${state.selected.has(it.det_id) ? " sel" : ""}" data-i="${i}">
       <img loading="lazy" src="/media/crop/${it.det_id}" alt="crop ${it.det_id}">
