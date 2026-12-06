@@ -107,10 +107,18 @@ class AnnotationSet:
         return "\n".join(lines)
 
 
+def training_side(year) -> str:
+    """Eye the annotated training images were cut from: right in 2024, left otherwise."""
+    try:
+        return "right" if int(_clean(year)) == 2024 else "left"
+    except (TypeError, ValueError):
+        return "left"
+
+
 def build_annotation_set(system: str, dataset: str, split: pd.DataFrame, gt: pd.DataFrame,
                          gt_file: str, image_dir: Optional[Path] = None,
                          image_root: Optional[Path] = None, on_disk: Optional[Iterable[str]] = None,
-                         sha1: bool = False) -> AnnotationSet:
+                         sha1: bool = False, stereo_side: Optional[str] = None) -> AnnotationSet:
     """Rows for one existing training set.
 
     Every image in the split table (positives and empties) and every image in
@@ -148,9 +156,11 @@ def build_annotation_set(system: str, dataset: str, split: pd.DataFrame, gt: pd.
         out.images.append(_image_row(name, {}, rel_path(name), image_dir, sha1))
         seen.add(name)
 
+    year_of = {img["imagename"]: img["year"] for img in out.images}
+    side_of = lambda name: stereo_side or training_side(year_of.get(name))
     for name in seen:
         out.status.append({"imagename": name, "system": system, "complete": True,
-                           "completed_by": f"original annotation ({dataset})"})
+                           "completed_by": f"original annotation ({dataset})", "stereo_side": side_of(name)})
         if names_on_disk and name not in names_on_disk:
             out.images_not_on_disk.append(name)
 
@@ -169,7 +179,7 @@ def build_annotation_set(system: str, dataset: str, split: pd.DataFrame, gt: pd.
         out.annotations.append({
             "imagename": row["imagename"], "label": label, "x1": x1, "y1": y1, "x2": x2, "y2": y2,
             "source": "manual_original", "source_key": f"{dataset}:{Path(gt_file).name}:{row['_row']}",
-            "annotator": None,
+            "annotator": None, "stereo_side": side_of(row["imagename"]),
         })
     return out
 

@@ -141,3 +141,26 @@ def test_habcam_uri_and_class_names():
     assert _habcam_uri("202303.20230615.173047796.3825.png", base).endswith("20230615_17/20230615_1730/202303.20230615.173047796.3825.png")
     assert set(CLASS_NAME) <= set(taxa.labels())          # every mapped label exists
     assert CLASS_NAME["Cancer"] == "cancer_sp" and CLASS_NAME["Henricia"] == "henricia"
+
+
+def test_training_side_rule():
+    from pemad_esb_curate.loaders import training_side
+    assert training_side(2024) == "right"
+    assert training_side("2024") == "right"
+    assert training_side(2022) == "left"
+    assert training_side(None) == "left"
+
+
+def test_annotation_set_carries_eye():
+    split = pd.DataFrame({"imagename": ["a24.png", "b22.png"], "year": [2024, 2022], "is_empty": [False, False],
+                          "dataset": ["train", "val"], "latitude": [41.5, 38.5], "longitude": [-67.5, -74.0],
+                          "transect_block_id": ["blk0", "blk1"], "bottom_depth": [80.0, 40.0]})
+    gt = pd.DataFrame({"Imagename": ["a24.png", "b22.png"], "TLx": [1, 1], "TLy": [1, 1], "BRx": [5, 5],
+                       "BRy": [5, 5], "ClassName": ["Asterias_forbesi", "Asterias_forbesi"]})
+    gt = gt.rename(columns={c: loaders.GT_COLUMNS[c.lower()] for c in gt.columns})
+    gt["_row"] = range(len(gt))
+    s = loaders.build_annotation_set("star", "t", split, gt, gt_file="gt.csv")
+    assert {a["imagename"]: a["stereo_side"] for a in s.annotations} == {"a24.png": "right", "b22.png": "left"}
+    assert {r["imagename"]: r["stereo_side"] for r in s.status} == {"a24.png": "right", "b22.png": "left"}
+    forced = loaders.build_annotation_set("star", "t", split, gt, gt_file="gt.csv", stereo_side="left")
+    assert {a["stereo_side"] for a in forced.annotations} == {"left"}

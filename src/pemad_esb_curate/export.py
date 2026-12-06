@@ -15,8 +15,10 @@ For one system (crab or star):
 - images_to_fetch_<system>.txt  gs:// paths of every exported image that is not
     in the earlier dataset version, for copying onto the training workstation.
 
-Boxes are in the coordinates of the image the annotation was made on: the
-original training images, or the stereo eye a run's detector saw.
+Boxes are in the coordinates of one stereo eye (annotations.stereo_side): the
+training images were cut from the left eye, except 2024 (right). A box counts
+toward a complete image only if it is in the eye the image was completed in;
+classifier_extra and dataset_split carry the eye so crops come from the right half.
 """
 from __future__ import annotations
 
@@ -46,8 +48,9 @@ def export_training(conn, system: str, out_dir, base_dataset: Optional[str] = No
     out.mkdir(parents=True, exist_ok=True)
     q = lambda sql, p=None: pd.read_sql(sql, conn, params=p)
 
-    boxes = q("""SELECT i.imagename, a.x1, a.y1, a.x2, a.y2, t.label, a.source, a.image_id,
-                        COALESCE(st.complete, FALSE) AS complete
+    # a box counts toward a complete image only in the eye the image was completed in
+    boxes = q("""SELECT i.imagename, a.x1, a.y1, a.x2, a.y2, t.label, a.source, a.image_id, a.stereo_side,
+                        COALESCE(st.complete AND st.stereo_side = a.stereo_side, FALSE) AS complete
                  FROM annotations a
                  JOIN taxa t USING (taxon_id)
                  JOIN images i USING (image_id)
@@ -57,7 +60,7 @@ def export_training(conn, system: str, out_dir, base_dataset: Optional[str] = No
     unmapped = boxes[boxes["classname"].isna()]
     boxes = boxes[boxes["classname"].notna()]
 
-    complete = q("""SELECT i.*, sp.split, sp.transect_block_id, dv.name AS dataset
+    complete = q("""SELECT i.*, st.stereo_side, sp.split, sp.transect_block_id, dv.name AS dataset
                     FROM image_status st JOIN images i USING (image_id)
                     LEFT JOIN splits sp ON sp.image_id = i.image_id
                     LEFT JOIN dataset_versions dv ON dv.dataset_version_id = sp.dataset_version_id
@@ -85,12 +88,13 @@ def export_training(conn, system: str, out_dir, base_dataset: Optional[str] = No
         if cls in set(gt["classname"]):
             counts = gt[gt["classname"] == cls].groupby("image_id").size()
             split[f"n_{cls}"] = split["image_id"].map(counts).fillna(0).astype(int)
-    keep = [c for c in ["imagename", "year", "is_empty", "total_annotations", "dataset", "transect_block_id"]
+    keep = [c for c in ["imagename", "year", "stereo_side", "is_empty", "total_annotations", "dataset",
+                        "transect_block_id"]
             + [v for k, v in SPLIT_COLUMNS.items() if k not in ("imagename", "year")]
             + [c for c in split.columns if c.startswith("n_")] if c in split.columns]
     split[keep].to_csv(out / f"dataset_split_{system}.csv", index=False)
 
-    extra = boxes[~boxes["complete"]][["imagename", "x1", "y1", "x2", "y2", "classname", "source"]]
+    extra = boxes[~boxes["complete"]][["imagename", "stereo_side", "x1", "y1", "x2", "y2", "classname", "source"]]
     extra.to_csv(out / f"classifier_extra_{system}.csv", index=False)
 
     new_images = sorted(set(complete.loc[~in_base, "imagename"]) | set(extra["imagename"]))

@@ -84,17 +84,17 @@ def write_annotation_set(conn, s: AnnotationSet, source_file: str = None) -> Dic
         image_id = dict(cur.fetchall())
         counts["images"] = len(image_id)
 
-        execute_values(cur, "INSERT INTO image_status (image_id, system, complete, completed_by) VALUES %s "
-                            "ON CONFLICT (image_id, system) DO NOTHING",
-                       [(image_id[r["imagename"]], r["system"], r["complete"], r["completed_by"])
+        execute_values(cur, "INSERT INTO image_status (image_id, system, complete, completed_by, stereo_side) "
+                            "VALUES %s ON CONFLICT (image_id, system) DO NOTHING",
+                       [(image_id[r["imagename"]], r["system"], r["complete"], r["completed_by"], r["stereo_side"])
                         for r in s.status])
 
         cur.execute("SELECT count(*) FROM annotations")
         before = cur.fetchone()[0]
         execute_values(cur, "INSERT INTO annotations (image_id, taxon_id, x1, y1, x2, y2, source, "
-                            "source_key, annotator) VALUES %s ON CONFLICT (source_key) DO NOTHING",
+                            "source_key, annotator, stereo_side) VALUES %s ON CONFLICT (source_key) DO NOTHING",
                        [(image_id[a["imagename"]], ids[a["label"]], a["x1"], a["y1"], a["x2"], a["y2"],
-                         a["source"], a["source_key"], a["annotator"]) for a in s.annotations],
+                         a["source"], a["source_key"], a["annotator"], a["stereo_side"]) for a in s.annotations],
                        page_size=1000)
         cur.execute("SELECT count(*) FROM annotations")
         counts["new_annotations"] = cur.fetchone()[0] - before

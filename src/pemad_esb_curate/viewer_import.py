@@ -74,19 +74,19 @@ def write_reviews(conn, rows: List[Dict]) -> Dict:
         cur.execute("SELECT label, taxon_id FROM taxa")
         tid = dict(cur.fetchall())
         cur.execute("""SELECT d.det_id, r.run_card_uri, i.imagename, d.x1, d.y1, d.x2, d.y2, d.image_id,
-                              d.top_taxon_id
+                              d.top_taxon_id, COALESCE(r.stereo_side, 'left')
                        FROM detections d JOIN runs r USING (run_id) JOIN images i USING (image_id)
                        WHERE r.run_card_uri = ANY(%s)""", (sorted({r["key"][0] for r in rows}),))
         local = {}
-        for det_id, uri, name, x1, y1, x2, y2, image_id, top in cur.fetchall():
-            local[(uri, name, round(x1, 1), round(y1, 1), round(x2, 1), round(y2, 1))] = (det_id, image_id, top, x1, y1, x2, y2)
+        for det_id, uri, name, x1, y1, x2, y2, image_id, top, side in cur.fetchall():
+            local[(uri, name, round(x1, 1), round(y1, 1), round(x2, 1), round(y2, 1))] = (det_id, image_id, top, x1, y1, x2, y2, side)
         counts = Counter()
         for r in rows:
             hit = local.get(r["key"])
             if hit is None:
                 counts["no matching local detection (ingest that run first)"] += 1
                 continue
-            det_id, image_id, top, x1, y1, x2, y2 = hit
+            det_id, image_id, top, x1, y1, x2, y2, side = hit
             cur.execute("""INSERT INTO reviews (det_id, decision, corrected_taxon_id, reviewer, reviewed_at,
                                                 notes, source_key)
                            VALUES (%s, %s, %s, %s, %s, %s, %s) ON CONFLICT (source_key) DO NOTHING""",
@@ -96,10 +96,10 @@ def write_reviews(conn, rows: List[Dict]) -> Dict:
             if r["decision"] in ("confirmed", "relabeled"):
                 taxon = tid[r["corrected"]] if r["decision"] == "relabeled" else top
                 cur.execute("""INSERT INTO annotations (image_id, taxon_id, x1, y1, x2, y2, source, det_id,
-                                                        source_key, annotator, created_at)
-                               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                                                        source_key, annotator, created_at, stereo_side)
+                               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                                ON CONFLICT (source_key) DO NOTHING""",
                             (image_id, taxon, x1, y1, x2, y2, f"review_{r['decision']}", det_id,
-                             r["source_key"], r["reviewer"], r["reviewed_at"]))
+                             r["source_key"], r["reviewer"], r["reviewed_at"], side))
                 counts["annotations"] += cur.rowcount
     return dict(counts)

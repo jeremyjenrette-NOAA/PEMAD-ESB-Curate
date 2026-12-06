@@ -167,12 +167,13 @@ def review(body: ReviewIn):
                 corrected = hit[0]
             done = []
             for det_id in body.det_ids:
-                cur.execute("SELECT image_id, top_taxon_id, x1, y1, x2, y2 FROM detections WHERE det_id = %s",
-                            (det_id,))
+                cur.execute("SELECT d.image_id, d.top_taxon_id, d.x1, d.y1, d.x2, d.y2, "
+                            "COALESCE(r.stereo_side, 'left') FROM detections d JOIN runs r USING (run_id) "
+                            "WHERE d.det_id = %s", (det_id,))
                 det = cur.fetchone()
                 if det is None:
                     raise HTTPException(404, f"no detection {det_id}")
-                image_id, top, x1, y1, x2, y2 = det
+                image_id, top, x1, y1, x2, y2, side = det
                 cur.execute("""INSERT INTO reviews (det_id, decision, corrected_taxon_id, reviewer, notes)
                                VALUES (%s, %s, %s, %s, %s) RETURNING review_id""",
                             (det_id, body.decision, corrected, body.reviewer.strip(), body.notes))
@@ -182,14 +183,14 @@ def review(body: ReviewIn):
                     if taxon is None:
                         raise HTTPException(400, f"detection {det_id} has no predicted label; relabel it instead")
                     cur.execute("""INSERT INTO annotations (image_id, taxon_id, x1, y1, x2, y2, source, det_id,
-                                                            source_key, annotator)
-                                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                                                            source_key, annotator, stereo_side)
+                                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                                    ON CONFLICT (det_id) WHERE source IN ('review_confirmed', 'review_relabeled')
                                    DO UPDATE SET taxon_id = EXCLUDED.taxon_id, source = EXCLUDED.source,
                                                  annotator = EXCLUDED.annotator, qa_status = 'accepted',
                                                  created_at = now()""",
                                 (image_id, taxon, x1, y1, x2, y2, f"review_{body.decision}", det_id,
-                                 f"labeler:det:{det_id}", body.reviewer.strip()))
+                                 f"labeler:det:{det_id}", body.reviewer.strip(), side))
                 else:
                     cur.execute("UPDATE annotations SET qa_status = 'excluded' WHERE det_id = %s "
                                 "AND source IN %s", (det_id, REVIEW_SOURCES))
