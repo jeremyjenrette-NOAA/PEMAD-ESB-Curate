@@ -56,7 +56,8 @@ def _file(rel: Optional[str], base: Optional[str] = None) -> FileResponse:
 
 @app.get("/", include_in_schema=False)
 def index():
-    return FileResponse(STATIC / "labeler.html")
+    # never cached, so a labeler update shows on the next reload
+    return FileResponse(STATIC / "labeler.html", headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/meta")
