@@ -23,7 +23,8 @@ from .. import config, db
 
 STATIC = Path(__file__).parent / "static"
 REVIEW_SOURCES = ("review_confirmed", "review_relabeled")
-TAGS = ("predation", "scallop", "scallop_live", "scallop_clapper", "scallop_dead", "hermit_crab", "other_taxon", "interesting", "poor_image", "partial", "check_later")
+TAGS = ("predation", "scallop", "scallop_live", "scallop_clapper", "scallop_dead", "prey_scallop_live", "prey_scallop_clapper",
+        "prey_scallop_dead", "hermit_crab", "other_taxon", "interesting", "poor_image", "partial", "check_later")
 SORTS = {"score_desc": "q.det_conf DESC", "score_asc": "q.det_conf ASC",
          "image": "q.imagename, q.x1", "random": "random()"}
 
@@ -118,7 +119,9 @@ def _filters(run_id, compare_run_id, system, label, status, decision, tag, min_s
                     AND o.pred_label IS DISTINCT FROM q.pred_label"""
         other_cols = ", o.det_id AS other_det_id, o.pred_label AS other_label"
         p["compare_run_id"] = compare_run_id
-    base = (f"FROM detection_queue q {KNOWN} {LATEST_NOTE} {join} "
+    base = (f"FROM detection_queue q {KNOWN} {LATEST_NOTE} "
+            f"LEFT JOIN image_status ist ON ist.image_id = q.image_id AND ist.system = q.system "
+            f"AND ist.stereo_side = q.stereo_side AND ist.complete {join} "
             f"WHERE {' AND '.join(where)}")
     return base, p, other_cols
 
@@ -135,7 +138,9 @@ KNOWN = """LEFT JOIN LATERAL (
         SELECT lr.decision::text AS known_decision,
                CASE lr.decision WHEN 'relabeled' THEN ct.label WHEN 'confirmed' THEN rt.label END AS known_label,
                d2.run_id AS known_run_id
-        FROM detections d2
+        FROM (SELECT * FROM detections dd WHERE dd.image_id = q.image_id
+                AND box_iou(q.x1, q.y1, q.x2, q.y2, dd.x1, dd.y1, dd.x2, dd.y2) >= 0.5
+              OFFSET 0) d2      -- OFFSET 0: start from this image's own boxes, then check run and system
         JOIN runs r2 ON r2.run_id = d2.run_id
         JOIN models m2 ON m2.model_id = r2.model_id
         JOIN LATERAL (SELECT rv.decision, rv.corrected_taxon_id, rv.reviewed_at, rv.review_id FROM reviews rv
@@ -143,16 +148,17 @@ KNOWN = """LEFT JOIN LATERAL (
                       ORDER BY rv.reviewed_at DESC, rv.review_id DESC LIMIT 1) lr ON TRUE
         LEFT JOIN taxa ct ON ct.taxon_id = lr.corrected_taxon_id
         LEFT JOIN taxa rt ON rt.taxon_id = d2.top_taxon_id
-        WHERE d2.image_id = q.image_id AND COALESCE(r2.stereo_side, 'left') = q.stereo_side
+        WHERE COALESCE(r2.stereo_side, 'left') = q.stereo_side
           AND m2.system IS NOT DISTINCT FROM q.system
-          AND box_iou(q.x1, q.y1, q.x2, q.y2, d2.x1, d2.y1, d2.x2, d2.y2) >= 0.5
         ORDER BY lr.reviewed_at DESC, lr.review_id DESC LIMIT 1) kr ON TRUE
     LEFT JOIN LATERAL (
         SELECT t.label AS ann_label, a.source AS ann_source
-        FROM annotations a JOIN taxa t USING (taxon_id)
-        WHERE a.image_id = q.image_id AND a.qa_status = 'accepted' AND a.stereo_side = q.stereo_side
-          AND t.system IS NOT DISTINCT FROM q.system
-          AND box_iou(q.x1, q.y1, q.x2, q.y2, a.x1, a.y1, a.x2, a.y2) >= 0.5
+        FROM (SELECT * FROM annotations aa WHERE aa.image_id = q.image_id AND aa.qa_status = 'accepted'
+                AND aa.stereo_side = q.stereo_side
+                AND box_iou(q.x1, q.y1, q.x2, q.y2, aa.x1, aa.y1, aa.x2, aa.y2) >= 0.5
+              OFFSET 0) a
+        JOIN taxa t USING (taxon_id)
+        WHERE t.system IS NOT DISTINCT FROM q.system
         ORDER BY a.created_at DESC LIMIT 1) ka ON TRUE) k ON TRUE"""
 
 
@@ -175,7 +181,7 @@ def detections(run_id: Optional[int] = None, compare_run_id: Optional[int] = Non
     p.update(limit=limit, offset=offset)
     total = _rows(f"SELECT count(*) AS n {base}", p)[0]["n"]
     items = _rows(f"SELECT q.*, k.known_decision, k.known_label, k.known_run_id, k.ann_label, k.ann_source, "
-                  f"lr.review_id AS latest_review_id, lr.notes, lr.tags "
+                  f"lr.review_id AS latest_review_id, lr.notes, lr.tags, (ist.image_id IS NOT NULL) AS image_complete "
                   f"{other_cols} {base} ORDER BY {SORTS.get(sort, SORTS['score_desc'])}, q.det_id "
                   f"LIMIT %(limit)s OFFSET %(offset)s", p)
     return {"total": total, "items": items}
@@ -190,7 +196,8 @@ def progress(run_id: Optional[int] = None, compare_run_id: Optional[int] = None,
     base, p, _ = _filters(run_id, compare_run_id, system, label, "all", None, None,
                           min_score, max_score, year, region)
     row = _rows(f"""WITH b AS MATERIALIZED (
-                        SELECT q.image_id, k.known_decision, (k.ann_label IS NOT NULL) AS annotated {base})
+                        SELECT q.image_id, k.known_decision, (k.ann_label IS NOT NULL) AS annotated, lr.tags,
+                               (ist.image_id IS NOT NULL) AS image_complete {base})
                     SELECT count(*) AS total,
                            count(*) FILTER (WHERE known_decision IS NOT NULL OR annotated) AS labeled,
                            count(*) FILTER (WHERE known_decision = 'confirmed') AS confirmed,
@@ -200,7 +207,10 @@ def progress(run_id: Optional[int] = None, compare_run_id: Optional[int] = None,
                            count(*) FILTER (WHERE known_decision IS NULL AND annotated) AS annotated,
                            count(DISTINCT image_id) AS images_total,
                            (SELECT count(*) FROM (SELECT image_id FROM b GROUP BY image_id
-                              HAVING bool_and(known_decision IS NOT NULL OR annotated)) x) AS images_done
+                              HAVING bool_and(known_decision IS NOT NULL OR annotated)) x) AS images_done,
+                           count(DISTINCT image_id) FILTER (WHERE image_complete) AS images_complete,
+                           (SELECT COALESCE(json_object_agg(tag, n), '{{}}') FROM
+                              (SELECT tag, count(*) AS n FROM b, unnest(b.tags) tag GROUP BY tag) t) AS tags
                     FROM b""", p)[0]
     who = (reviewer or "").strip()
     mine = _rows("""SELECT count(*) FILTER (WHERE reviewed_at >= date_trunc('day', now())) AS today,
@@ -229,6 +239,13 @@ def detection(det_id: int):
                                          x1, y1, x2, y2
                                   FROM detection_queue WHERE image_id = %(i)s AND det_id <> %(d)s
                                   ORDER BY run_id, det_conf DESC""", {"i": item["image_id"], "d": det_id})
+    st = _rows("""SELECT complete, completed_by, completed_at, stereo_side FROM image_status
+                  WHERE image_id = %(i)s AND system = %(s)s""", {"i": item["image_id"], "s": item["system"]})
+    item["image_status"] = st[0] if st else None
+    item["image_unlabeled"] = _rows(f"""SELECT count(*) AS n FROM detection_queue q {KNOWN}
+                                        WHERE q.run_id = %(r)s AND q.image_id = %(i)s
+                                          AND k.known_decision IS NULL AND k.ann_label IS NULL""",
+                                    {"r": item["run_id"], "i": item["image_id"]})[0]["n"]
     item["annotations"] = _rows("""SELECT a.ann_id, t.label, a.x1, a.y1, a.x2, a.y2, a.source, a.qa_status
                                    FROM annotations a JOIN taxa t USING (taxon_id)
                                    WHERE a.image_id = %(i)s ORDER BY a.ann_id""", {"i": item["image_id"]})
@@ -349,6 +366,53 @@ def review(body: ReviewIn):
         return {"reviewed": done}
     finally:
         conn.close()
+
+
+class CompleteIn(BaseModel):
+    run_id: int
+    reviewer: str
+    complete: bool = True
+    force: bool = False
+
+
+@app.post("/api/images/{image_id}/complete")
+def mark_complete(image_id: int, body: CompleteIn):
+    """Mark an image complete for the run's system and eye: every crab (or star) in
+    that half of the frame is boxed and labeled. Refused while the run still has
+    unlabeled boxes on it (force to override), and if the image is already
+    complete in the other eye."""
+    if not body.reviewer.strip():
+        raise HTTPException(400, "reviewer is required")
+    run = _rows("""SELECT m.system, COALESCE(r.stereo_side, 'left') AS side FROM runs r
+                   JOIN models m USING (model_id) WHERE r.run_id = %(r)s""", {"r": body.run_id})
+    if not run or not run[0]["system"]:
+        raise HTTPException(404, "run has no model system")
+    system, side = run[0]["system"], run[0]["side"]
+    if not body.complete:
+        _rows("DELETE FROM image_status WHERE image_id = %(i)s AND system = %(s)s AND completed_by LIKE 'labeler:%%'",
+              {"i": image_id, "s": system})
+        left_ = _rows("SELECT completed_by FROM image_status WHERE image_id = %(i)s AND system = %(s)s",
+                      {"i": image_id, "s": system})
+        if left_:   # completeness from the original annotations is not the labeler's to remove
+            raise HTTPException(409, f"complete from {left_[0]['completed_by']}; only labeler marks can be undone")
+        return {"image_id": image_id, "system": system, "complete": False}
+    other = _rows("SELECT stereo_side, completed_by FROM image_status WHERE image_id = %(i)s AND system = %(s)s",
+                  {"i": image_id, "s": system})
+    if other and other[0]["stereo_side"] != side:
+        raise HTTPException(409, f"already complete in the {other[0]['stereo_side']} eye ({other[0]['completed_by']})")
+    left = _rows(f"""SELECT count(*) AS n FROM detection_queue q {KNOWN}
+                     WHERE q.run_id = %(r)s AND q.image_id = %(i)s
+                       AND k.known_decision IS NULL AND k.ann_label IS NULL""",
+                 {"r": body.run_id, "i": image_id})[0]["n"]
+    if left and not body.force:
+        raise HTTPException(409, f"{left} box(es) on this image are not labeled yet")
+    _rows("""INSERT INTO image_status (image_id, system, complete, completed_by, stereo_side)
+             VALUES (%(i)s, %(s)s, TRUE, %(by)s, %(side)s)
+             ON CONFLICT (image_id, system) DO UPDATE SET complete = TRUE, completed_at = now(),
+                 completed_by = CASE WHEN image_status.completed_by LIKE 'original%%'
+                                     THEN image_status.completed_by ELSE EXCLUDED.completed_by END""",
+          {"i": image_id, "s": system, "by": f"labeler:{body.reviewer.strip()}", "side": side})
+    return {"image_id": image_id, "system": system, "stereo_side": side, "complete": True}
 
 
 @app.patch("/api/reviews/{review_id}")

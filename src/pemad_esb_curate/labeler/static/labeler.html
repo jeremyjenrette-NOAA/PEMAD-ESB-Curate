@@ -84,7 +84,8 @@
 </header>
 <div id="progress"></div>
 <div id="keys">Keys: <b>←→↑↓</b> move · <b>C</b> confirm · <b>X</b> reject · <b>U</b> uncertain ·
-  <b>H</b> reject as hermit crab · <b>S</b>/<b>K</b>/<b>D</b> reject as live / clapper / dead scallop · <b>Z</b> undo · <b>P</b> tag predation · <b>N</b> note · <b>+/−</b> zoom context ·
+  <b>H</b> reject as hermit crab · <b>S</b>/<b>K</b>/<b>D</b> reject as live / clapper / dead scallop · <b>Z</b> undo · <b>I</b> image complete ·
+  with predation on, <b>S/K/D</b> record the prey instead · <b>P</b> tag predation · <b>N</b> note · <b>+/−</b> zoom context ·
   <b>1–9</b> relabel (<span id="labelKeys"></span>) · <b>Space</b> select · <b>A</b> select all ·
   <b>Enter</b> details · <b>Esc</b> close. With cards selected, a key applies to all of them.</div>
 <main>
@@ -176,7 +177,9 @@
           <span style="width:${w(g.uncertain)};background:var(--warn)"></span>
           <span style="width:${w(g.rejected)};background:var(--bad)"></span></span>
         <span>✓ ${g.confirmed} · → ${g.relabeled} · ? ${g.uncertain} · ✗ ${g.rejected}${g.annotated ? " · annotated " + g.annotated : ""}</span>
-        <span>images fully labeled <b>${g.images_done} / ${g.images_total}</b></span>
+        <span>images: boxes all labeled <b>${g.images_done}</b> · marked complete <b>${g.images_complete}</b> / ${g.images_total}</span>
+        ${Object.keys(g.tags || {}).length ? `<span>${Object.entries(g.tags).sort((a, b) => b[1] - a[1]).slice(0, 6)
+            .map(([t, n]) => `<span class="tagchip">${esc(t)} ${n}</span>`).join("")}</span>` : ""}
         ${g.mine && who ? `<span>${esc(who)}: <b>${g.mine.today}</b> today · ${g.mine.last_hour} last hour</span>` : ""}`;
     } catch (e) { $("progress").textContent = "progress unavailable: " + e.message; }
   }
@@ -200,7 +203,7 @@
     return `<div class="card${i === state.focus ? " focus" : ""}${state.selected.has(it.det_id) ? " sel" : ""}" data-i="${i}">
       <img loading="lazy" src="/media/crop/${it.det_id}" alt="crop ${it.det_id}">
       <div class="meta"><span class="lab">${lab || "(no label)"}</span><span class="conf">${(+it.det_conf).toFixed(2)}</span>
-      ${other}<div style="color:var(--quiet)">${it.year || ""} ${it.region || ""} · #${it.det_id}</div>${badge}<div>${tagHtml}</div></div></div>`;
+      ${other}<div style="color:var(--quiet)">${it.year || ""} ${it.region || ""} · #${it.det_id}${it.image_complete ? ' · <span title="image complete">▣</span>' : ""}</div>${badge}<div>${tagHtml}</div></div></div>`;
   }
   function render() {
     const g = $("grid");
@@ -266,11 +269,14 @@
     else if (k === "x") decide("rejected");
     else if (k === "u") decide("uncertain");
     else if (k === "h") decide("rejected", null, ["hermit_crab"]);
-    else if (k === "s") decide("rejected", null, ["scallop", "scallop_live"]);
-    else if (k === "k") decide("rejected", null, ["scallop", "scallop_clapper"]);
-    else if (k === "d") decide("rejected", null, ["scallop", "scallop_dead"]);
+    else if (["s", "k", "d"].includes(k)) {
+      const st = { s: "live", k: "clapper", d: "dead" }[k];
+      if (predationOn()) toggleTag("prey_scallop_" + st);    // a predator eating a scallop
+      else decide("rejected", null, ["scallop", "scallop_" + st]);
+    }
+    else if (k === "i") markComplete();
     else if (k === "z") undo();
-    else if (k === "p") togglePredation();
+    else if (k === "p") toggleTag("predation");
     else if (k === "n") { e.preventDefault(); if (!$("detail").classList.contains("open")) openDetail().then(() => $("noteText") && $("noteText").focus());
                           else if ($("noteText")) $("noteText").focus(); }
     else if (k === "+" || k === "=") setZoom(state.zoom * 1.5);
@@ -318,6 +324,9 @@
         <button id="closeDetail">Close</button></div>
       <div style="color:var(--quiet);margin:2px 0 8px">${d.imagename}<br>${d.year || ""} ${d.region || ""} · run #${d.run_id} ${d.model_name || ""} · detector ${(+d.det_conf).toFixed(3)}</div>
       ${ctx}
+      <div style="margin-top:6px;font-size:12px">${d.image_status && d.image_status.complete
+        ? `<b style="color:var(--ok)">▣ Image complete</b> (${esc(d.image_status.stereo_side)} eye, ${esc(d.image_status.completed_by || "")})`
+        : `Image not complete · ${d.image_unlabeled} box(es) here still unlabeled in this run · <b>I</b> marks it complete`}</div>
       ${noteBox}
       <h3>Classifier probabilities</h3><table>${probs || '<tr><td style="color:var(--quiet)">none stored</td></tr>'}</table>
       <h3>Review history</h3><table>${hist}</table>
@@ -359,19 +368,44 @@
     } catch (e) { toast(e.message, true); }
   }
 
-  async function togglePredation() {
+  function predationOn() {
+    const it = state.items[state.focus]; if (!it) return false;
+    const d = state.detail;
+    if (d && d.det_id === it.det_id && $("detail").classList.contains("open")) return d.tagSet.has("predation");
+    return (it.tags || []).includes("predation");
+  }
+  async function markComplete(force) {
+    const it = state.items[state.focus]; if (!it) return;
+    const reviewer = $("reviewer").value.trim();
+    if (!reviewer) { toast("Enter a reviewer name first", true); return; }
+    const undoIt = it.image_complete && !force;
+    try {
+      await api(`/api/images/${it.image_id}/complete`, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ run_id: it.run_id, reviewer, complete: !undoIt, force: !!force }) });
+      state.items.forEach(x => { if (x.image_id === it.image_id && x.run_id === it.run_id) x.image_complete = !undoIt; });
+      toast(undoIt ? "Image no longer marked complete" : "Image marked complete"); render(); refreshProgress();
+      if ($("detail").classList.contains("open")) openDetail();
+    } catch (e) {
+      if (/not labeled yet/.test(e.message) && confirm(e.message + ". Mark complete anyway?")) return markComplete(true);
+      toast(e.message, true);
+    }
+  }
+
+  async function toggleTag(tag) {
     const it = state.items[state.focus]; if (!it) return;
     if (!$("detail").classList.contains("open") || !state.detail || state.detail.det_id !== it.det_id) await openDetail();
-    const d = state.detail; const on = !d.tagSet.has("predation");
-    on ? d.tagSet.add("predation") : d.tagSet.delete("predation");
-    if (!state.tags.includes("predation")) state.tags.push("predation");
-    $("chips").querySelectorAll("button").forEach(b => { if (b.dataset.tag === "predation") b.classList.toggle("on", on); });
+    const d = state.detail; const on = !d.tagSet.has(tag);
+    on ? d.tagSet.add(tag) : d.tagSet.delete(tag);
+    if (!state.tags.includes(tag)) { state.tags.push(tag); }
+    $("chips").innerHTML = state.tags.map(t => `<button class="tagchip${d.tagSet.has(t) ? " on" : ""}" data-tag="${esc(t)}">${esc(t)}</button>`).join("");
+    $("chips").querySelectorAll("button").forEach(b => b.addEventListener("click", () => {
+      const t = b.dataset.tag; d.tagSet.has(t) ? d.tagSet.delete(t) : d.tagSet.add(t); b.classList.toggle("on"); }));
     if (d.history.length) {   // already reviewed: save to the latest review now
       try { await api(`/api/reviews/${d.history[0].review_id}`, { method: "PATCH", headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ notes: $("noteText").value, tags: [...d.tagSet] }) });
-        it.tags = [...d.tagSet]; render(); loadTags(); toast(on ? "predation tagged" : "predation removed");
+        it.tags = [...d.tagSet]; render(); loadTags(); toast(on ? `${tag} tagged` : `${tag} removed`);
       } catch (e) { toast(e.message, true); }
-    } else toast(on ? "predation: saved with your decision on this box" : "predation removed");
+    } else toast(on ? `${tag}: saved with your decision on this box` : `${tag} removed`);
   }
 
   function setZoom(z) {
