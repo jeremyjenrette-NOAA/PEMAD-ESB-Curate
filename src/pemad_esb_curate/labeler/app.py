@@ -23,7 +23,7 @@ from .. import config, db
 
 STATIC = Path(__file__).parent / "static"
 REVIEW_SOURCES = ("review_confirmed", "review_relabeled")
-TAGS = ("predation", "hermit_crab", "other_taxon", "interesting", "poor_image", "partial", "check_later")
+TAGS = ("predation", "scallop", "hermit_crab", "other_taxon", "interesting", "poor_image", "partial", "check_later")
 SORTS = {"score_desc": "q.det_conf DESC", "score_asc": "q.det_conf ASC",
          "image": "q.imagename, q.x1", "random": "random()"}
 

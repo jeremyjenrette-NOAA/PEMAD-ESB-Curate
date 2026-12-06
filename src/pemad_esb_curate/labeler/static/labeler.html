@@ -84,7 +84,7 @@
 </header>
 <div id="progress"></div>
 <div id="keys">Keys: <b>←→↑↓</b> move · <b>C</b> confirm · <b>X</b> reject · <b>U</b> uncertain ·
-  <b>H</b> reject as hermit crab · <b>P</b> tag predation · <b>N</b> note · <b>+/−</b> zoom context ·
+  <b>H</b> reject as hermit crab · <b>S</b> reject as scallop · <b>P</b> tag predation · <b>N</b> note · <b>+/−</b> zoom context ·
   <b>1–9</b> relabel (<span id="labelKeys"></span>) · <b>Space</b> select · <b>A</b> select all ·
   <b>Enter</b> details · <b>Esc</b> close. With cards selected, a key applies to all of them.</div>
 <main>
@@ -262,6 +262,7 @@
     else if (k === "x") decide("rejected");
     else if (k === "u") decide("uncertain");
     else if (k === "h") decide("rejected", null, ["hermit_crab"]);
+    else if (k === "s") decide("rejected", null, ["scallop"]);
     else if (k === "p") togglePredation();
     else if (k === "n") { e.preventDefault(); if (!$("detail").classList.contains("open")) openDetail().then(() => $("noteText") && $("noteText").focus());
                           else if ($("noteText")) $("noteText").focus(); }
