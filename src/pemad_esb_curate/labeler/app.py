@@ -23,7 +23,7 @@ from .. import config, db
 
 STATIC = Path(__file__).parent / "static"
 REVIEW_SOURCES = ("review_confirmed", "review_relabeled")
-TAGS = ("hermit_crab", "other_taxon", "interesting", "poor_image", "partial", "check_later")
+TAGS = ("predation", "hermit_crab", "other_taxon", "interesting", "poor_image", "partial", "check_later")
 SORTS = {"score_desc": "q.det_conf DESC", "score_asc": "q.det_conf ASC",
          "image": "q.imagename, q.x1", "random": "random()"}
 
@@ -83,7 +83,8 @@ def meta():
     return {"runs": runs, "taxa": taxa}
 
 
-def _filters(run_id, compare_run_id, system, label, status, decision, tag, min_score, max_score, year, region):
+def _filters(run_id, compare_run_id, system, label, status, decision, tag, min_score, max_score, year, region,
+             note=None):
     where = ["q.det_conf BETWEEN %(min_score)s AND %(max_score)s"]
     p = {"min_score": min_score, "max_score": max_score}
     if run_id is not None:
@@ -102,6 +103,8 @@ def _filters(run_id, compare_run_id, system, label, status, decision, tag, min_s
         where.append("k.known_decision = %(decision)s"); p["decision"] = decision
     if tag:
         where.append("%(tag)s = ANY(lr.tags)"); p["tag"] = tag
+    if note:   # words in this box's latest note
+        where.append("lr.notes ILIKE %(note)s"); p["note"] = f"%{note.strip()}%"
     if year is not None:
         where.append("q.year = %(year)s"); p["year"] = year
     if region:
@@ -163,12 +166,12 @@ def detections(run_id: Optional[int] = None, compare_run_id: Optional[int] = Non
                system: Optional[str] = None, label: Optional[str] = None,
                status: str = Query("unreviewed", pattern="^(unreviewed|reviewed|all)$"),
                decision: Optional[str] = Query(None, pattern="^(confirmed|rejected|relabeled|uncertain)$"),
-               tag: Optional[str] = None,
+               tag: Optional[str] = None, note: Optional[str] = None,
                min_score: float = 0.0, max_score: float = 1.0,
                year: Optional[int] = None, region: Optional[str] = None,
                sort: str = "score_desc", limit: int = Query(120, le=1000), offset: int = 0):
     base, p, other_cols = _filters(run_id, compare_run_id, system, label, status, decision, tag,
-                                   min_score, max_score, year, region)
+                                   min_score, max_score, year, region, note)
     p.update(limit=limit, offset=offset)
     total = _rows(f"SELECT count(*) AS n {base}", p)[0]["n"]
     items = _rows(f"SELECT q.*, k.known_decision, k.known_label, k.known_run_id, k.ann_label, k.ann_source, "
