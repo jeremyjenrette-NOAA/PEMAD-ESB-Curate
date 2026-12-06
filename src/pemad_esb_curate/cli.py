@@ -149,7 +149,8 @@ def cmd_serve(args):
     if args.dsn:
         os.environ["CURATE_DSN"] = args.dsn
     print(f"labeler at http://{args.host}:{args.port}  (database {config.dsn()}, images {config.image_root()})")
-    uvicorn.run("pemad_esb_curate.labeler.app:app", host=args.host, port=args.port, reload=False)
+    uvicorn.run("pemad_esb_curate.labeler.app:app", host=args.host, port=args.port, reload=False,
+                timeout_graceful_shutdown=3)   # Ctrl-C: don't wait on open image requests
 
 
 def cmd_snapshot(args):

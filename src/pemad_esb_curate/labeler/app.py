@@ -30,9 +30,18 @@ SORTS = {"score_desc": "q.det_conf DESC", "score_asc": "q.det_conf ASC",
 app = FastAPI(title="Curate labeler")
 
 
+def _connect():
+    conn = db.connect()
+    with conn.cursor() as cur:
+        # JIT compiles every big-looking plan (seconds of overhead on sub-second
+        # queries); the timeout keeps a bad query from tying up the server
+        cur.execute("SET jit = off; SET statement_timeout = '30s'")
+    return conn
+
+
 def _rows(sql: str, params=None) -> list:
     from psycopg2.extras import RealDictCursor
-    conn = db.connect()
+    conn = _connect()
     try:
         with conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute(sql, params or {})
@@ -106,9 +115,42 @@ def _filters(run_id, compare_run_id, system, label, status, decision, tag, min_s
                     AND o.pred_label IS DISTINCT FROM q.pred_label"""
         other_cols = ", o.det_id AS other_det_id, o.pred_label AS other_label"
         p["compare_run_id"] = compare_run_id
-    base = (f"FROM detection_queue q JOIN detection_known k ON k.det_id = q.det_id {LATEST_NOTE} {join} "
+    base = (f"FROM detection_queue q {KNOWN} {LATEST_NOTE} {join} "
             f"WHERE {' AND '.join(where)}")
     return base, p, other_cols
+
+
+# Is this box already labeled? A review of an overlapping detection (IoU >= 0.5,
+# same eye, same system) in any run, or an overlapping accepted annotation of
+# the same system. Written as a lateral on the queue's own rows, so it is
+# worked out only for the boxes being listed (the detection_known view works
+# it out for every detection in the database: minutes once there are many runs).
+KNOWN = """LEFT JOIN LATERAL (
+    SELECT kr.known_decision, kr.known_label, kr.known_run_id, ka.ann_label, ka.ann_source
+    FROM (SELECT 1) one
+    LEFT JOIN LATERAL (
+        SELECT lr.decision::text AS known_decision,
+               CASE lr.decision WHEN 'relabeled' THEN ct.label WHEN 'confirmed' THEN rt.label END AS known_label,
+               d2.run_id AS known_run_id
+        FROM detections d2
+        JOIN runs r2 ON r2.run_id = d2.run_id
+        JOIN models m2 ON m2.model_id = r2.model_id
+        JOIN LATERAL (SELECT rv.decision, rv.corrected_taxon_id, rv.reviewed_at, rv.review_id FROM reviews rv
+                      WHERE rv.det_id = d2.det_id
+                      ORDER BY rv.reviewed_at DESC, rv.review_id DESC LIMIT 1) lr ON TRUE
+        LEFT JOIN taxa ct ON ct.taxon_id = lr.corrected_taxon_id
+        LEFT JOIN taxa rt ON rt.taxon_id = d2.top_taxon_id
+        WHERE d2.image_id = q.image_id AND COALESCE(r2.stereo_side, 'left') = q.stereo_side
+          AND m2.system IS NOT DISTINCT FROM q.system
+          AND box_iou(q.x1, q.y1, q.x2, q.y2, d2.x1, d2.y1, d2.x2, d2.y2) >= 0.5
+        ORDER BY lr.reviewed_at DESC, lr.review_id DESC LIMIT 1) kr ON TRUE
+    LEFT JOIN LATERAL (
+        SELECT t.label AS ann_label, a.source AS ann_source
+        FROM annotations a JOIN taxa t USING (taxon_id)
+        WHERE a.image_id = q.image_id AND a.qa_status = 'accepted' AND a.stereo_side = q.stereo_side
+          AND t.system IS NOT DISTINCT FROM q.system
+          AND box_iou(q.x1, q.y1, q.x2, q.y2, a.x1, a.y1, a.x2, a.y2) >= 0.5
+        ORDER BY a.created_at DESC LIMIT 1) ka ON TRUE) k ON TRUE"""
 
 
 # this detection's own latest review: its notes and tags
@@ -144,18 +186,19 @@ def progress(run_id: Optional[int] = None, compare_run_id: Optional[int] = None,
     """How far the current queue (ignoring the status, decision and tag filters) is labeled."""
     base, p, _ = _filters(run_id, compare_run_id, system, label, "all", None, None,
                           min_score, max_score, year, region)
-    row = _rows(f"""SELECT count(*) AS total,
-                           count(*) FILTER (WHERE k.known_decision IS NOT NULL OR k.ann_label IS NOT NULL) AS labeled,
-                           count(*) FILTER (WHERE k.known_decision = 'confirmed') AS confirmed,
-                           count(*) FILTER (WHERE k.known_decision = 'relabeled') AS relabeled,
-                           count(*) FILTER (WHERE k.known_decision = 'rejected') AS rejected,
-                           count(*) FILTER (WHERE k.known_decision = 'uncertain') AS uncertain,
-                           count(*) FILTER (WHERE k.known_decision IS NULL AND k.ann_label IS NOT NULL) AS annotated
-                    {base}""", p)[0]
-    row["images_total"] = _rows(f"SELECT count(DISTINCT q.image_id) AS n {base}", p)[0]["n"]
-    row["images_done"] = _rows(f"""SELECT count(*) AS n FROM (SELECT q.image_id {base} GROUP BY q.image_id
-                                   HAVING bool_and(k.known_decision IS NOT NULL OR k.ann_label IS NOT NULL)) x""",
-                               p)[0]["n"]
+    row = _rows(f"""WITH b AS MATERIALIZED (
+                        SELECT q.image_id, k.known_decision, (k.ann_label IS NOT NULL) AS annotated {base})
+                    SELECT count(*) AS total,
+                           count(*) FILTER (WHERE known_decision IS NOT NULL OR annotated) AS labeled,
+                           count(*) FILTER (WHERE known_decision = 'confirmed') AS confirmed,
+                           count(*) FILTER (WHERE known_decision = 'relabeled') AS relabeled,
+                           count(*) FILTER (WHERE known_decision = 'rejected') AS rejected,
+                           count(*) FILTER (WHERE known_decision = 'uncertain') AS uncertain,
+                           count(*) FILTER (WHERE known_decision IS NULL AND annotated) AS annotated,
+                           count(DISTINCT image_id) AS images_total,
+                           (SELECT count(*) FROM (SELECT image_id FROM b GROUP BY image_id
+                              HAVING bool_and(known_decision IS NOT NULL OR annotated)) x) AS images_done
+                    FROM b""", p)[0]
     who = (reviewer or "").strip()
     mine = _rows("""SELECT count(*) FILTER (WHERE reviewed_at >= date_trunc('day', now())) AS today,
                            count(*) FILTER (WHERE reviewed_at >= now() - interval '1 hour') AS last_hour,
@@ -220,7 +263,7 @@ def review(body: ReviewIn):
     notes = (body.notes or "").strip() or None
     if (body.decision == "relabeled") != bool(body.corrected_label):
         raise HTTPException(400, "a relabel needs corrected_label, and only a relabel takes one")
-    conn = db.connect()
+    conn = _connect()
     try:
         with conn, conn.cursor() as cur:
             corrected = None

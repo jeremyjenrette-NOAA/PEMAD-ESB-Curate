@@ -135,7 +135,6 @@
     $("run").addEventListener("change", () => { store.set("curate.run", $("run").value); fillLabels(); });
     fillLabels();
     await loadTags();
-    state.zoom = +(store.get("curate.zoom") || 1);
     $("load").addEventListener("click", () => load(false));
     document.addEventListener("keydown", onKey);
     load(false);
@@ -159,7 +158,7 @@
       $("tagSel").value = keep; } catch (e) { /* older server */ }
   }
   let progTimer = null;
-  function refreshProgress() { clearTimeout(progTimer); progTimer = setTimeout(progress, 250); }
+  function refreshProgress() { clearTimeout(progTimer); progTimer = setTimeout(progress, 1500); }
   async function progress() {
     const p = new URLSearchParams(query(0).split("?")[1]);
     ["status", "decision", "tag", "sort", "offset", "limit"].forEach(k => p.delete(k));
@@ -274,6 +273,7 @@
   async function openDetail() {
     const it = state.items[state.focus]; if (!it) return;
     const d = await api(`/api/detections/${it.det_id}`);
+    if (!state.detail || state.detail.det_id !== d.det_id) state.zoom = 1;   // every new card starts unzoomed
     const W = d.eye_width || 0, H = d.eye_height || 0;
     const pct = (v, total) => total ? (100 * v / total).toFixed(2) + "%" : "0";
     const boxStyle = b => `left:${pct(b.x1, W)};top:${pct(b.y1, H)};width:${pct(b.x2 - b.x1, W)};height:${pct(b.y2 - b.y1, H)}`;
@@ -336,7 +336,7 @@
   }
 
   function setZoom(z) {
-    state.zoom = Math.min(8, Math.max(1, z)); store.set("curate.zoom", state.zoom);
+    state.zoom = Math.min(8, Math.max(1, z));
     const wrap = $("ctxwrap"), view = $("ctxview"), d = state.detail; if (!wrap || !view) return;
     wrap.style.width = (100 * state.zoom) + "%";
     if ($("zoom")) { $("zoom").value = state.zoom; $("zoomVal").textContent = state.zoom.toFixed(2) + "×"; }
@@ -344,7 +344,8 @@
       const cx = (d.x1 + d.x2) / 2 / d.eye_width, cy = (d.y1 + d.y2) / 2 / d.eye_height;
       view.scrollLeft = cx * wrap.clientWidth - view.clientWidth / 2;
       view.scrollTop = cy * wrap.clientHeight - view.clientHeight / 2; };
-    const img = wrap.querySelector("img"); if (img && !img.complete) img.onload = center; else center();
+    const img = wrap.querySelector("img");
+    if (img && !(img.complete && img.naturalWidth)) img.addEventListener("load", center, { once: true }); else center();
   }
 
   init().catch(e => toast(e.message, true));
