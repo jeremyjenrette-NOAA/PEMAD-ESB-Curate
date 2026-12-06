@@ -5,6 +5,7 @@ r"""`curate` command line.
         --split dataset_split_crab_multiclass.csv --gt groundtruth_crab.csv \
         --image-dir /Volumes/PortableSSD/saltnoaa/images/crabdata2226_annotated
     curate coverage                      box and image counts by system, region, year, label
+    curate export-tags [--tag predation] tagged or noted boxes with place, depth and time, as CSV
     curate build-frames --metadata1 metadata1.csv \
         --allimg-2026 allimg_2026.RData --fixes-2026 allimg_2026_position_fixes.csv
                                          frame index, tows and one-hour sections
@@ -57,6 +58,30 @@ def cmd_load_annotations(args):
     from . import db
     counts = db.write_annotation_set(db.connect(args.dsn), s, source_file=str(args.split))
     print(f"written: {counts}")
+
+
+def cmd_export_tags(args):
+    """Every tagged or noted box (latest review per detection) with where and when it was seen."""
+    from . import db
+    conn = db.connect(args.dsn)
+    df = pd.read_sql("""
+        SELECT rv.det_id, d.run_id, m.name AS model, m.system, i.imagename, i.year, i.region,
+               i.lat, i.lon, i.cell_lat, i.cell_lon, i.bottom_depth_m, i.ts,
+               COALESCE(r.stereo_side, 'left') AS stereo_side, d.x1, d.y1, d.x2, d.y2, d.det_conf,
+               pt.label AS predicted, rv.decision, ct.label AS corrected,
+               array_to_string(rv.tags, ';') AS tags, rv.notes, rv.reviewer, rv.reviewed_at
+        FROM (SELECT DISTINCT ON (det_id) * FROM reviews ORDER BY det_id, reviewed_at DESC, review_id DESC) rv
+        JOIN detections d USING (det_id) JOIN runs r USING (run_id) LEFT JOIN models m USING (model_id)
+        JOIN images i ON i.image_id = d.image_id
+        LEFT JOIN taxa pt ON pt.taxon_id = d.top_taxon_id LEFT JOIN taxa ct ON ct.taxon_id = rv.corrected_taxon_id
+        WHERE cardinality(rv.tags) > 0 OR rv.notes IS NOT NULL
+        ORDER BY i.year, i.imagename, rv.det_id""", conn)
+    if args.tag:
+        df = df[df["tags"].str.split(";").apply(lambda t: args.tag in t)]
+    df.to_csv(args.out, index=False)
+    counts = df["tags"].str.split(";").explode().replace("", None).dropna().value_counts()
+    print(f"{len(df)} boxes -> {args.out}")
+    print(counts.to_string())
 
 
 def cmd_coverage(args):
@@ -244,6 +269,11 @@ def build_parser():
     et.add_argument("--habcam-base", default="gs://nmfs-dev-uc1-landing-bucket/NEFSC/HabCam Survey/habcam/proc/Images",
                     help="landing-bucket root for images_to_fetch (empty string: bare image names)")
     et.set_defaults(func=cmd_export_training)
+
+    xt = sub.add_parser("export-tags", help="tagged or noted boxes (predation, scallops, ...) as CSV")
+    xt.add_argument("--out", default="runs/tagged_boxes.csv")
+    xt.add_argument("--tag", help="only boxes with this tag, e.g. predation")
+    xt.set_defaults(func=cmd_export_tags)
 
     sub.add_parser("coverage", help="annotation counts by system, region, year and label").set_defaults(
         func=cmd_coverage)

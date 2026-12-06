@@ -23,7 +23,7 @@ from .. import config, db
 
 STATIC = Path(__file__).parent / "static"
 REVIEW_SOURCES = ("review_confirmed", "review_relabeled")
-TAGS = ("predation", "scallop", "hermit_crab", "other_taxon", "interesting", "poor_image", "partial", "check_later")
+TAGS = ("predation", "scallop", "scallop_live", "scallop_clapper", "scallop_dead", "hermit_crab", "other_taxon", "interesting", "poor_image", "partial", "check_later")
 SORTS = {"score_desc": "q.det_conf DESC", "score_asc": "q.det_conf ASC",
          "image": "q.imagename, q.x1", "random": "random()"}
 
@@ -254,6 +254,46 @@ def _clean_tags(tags: List[str]) -> List[str]:
     if any(len(t) > 40 for t in out):
         raise HTTPException(400, "tags are short words such as hermit_crab")
     return out
+
+
+def _sync_annotation(cur, det_id: int) -> None:
+    """Keep the detection's one review annotation in step with its latest review."""
+    cur.execute("""SELECT rv.decision, rv.corrected_taxon_id, rv.reviewer, d.image_id, d.top_taxon_id,
+                          d.x1, d.y1, d.x2, d.y2, COALESCE(r.stereo_side, 'left')
+                   FROM detections d JOIN runs r USING (run_id)
+                   LEFT JOIN LATERAL (SELECT * FROM reviews WHERE det_id = d.det_id
+                                      ORDER BY reviewed_at DESC, review_id DESC LIMIT 1) rv ON TRUE
+                   WHERE d.det_id = %s""", (det_id,))
+    decision, corrected, reviewer, image_id, top, x1, y1, x2, y2, side = cur.fetchone()
+    if decision in ("confirmed", "relabeled"):
+        taxon = corrected if decision == "relabeled" else top
+        cur.execute("""INSERT INTO annotations (image_id, taxon_id, x1, y1, x2, y2, source, det_id,
+                                                source_key, annotator, stereo_side)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                       ON CONFLICT (det_id) WHERE source IN ('review_confirmed', 'review_relabeled')
+                       DO UPDATE SET taxon_id = EXCLUDED.taxon_id, source = EXCLUDED.source,
+                                     annotator = EXCLUDED.annotator, qa_status = 'accepted', created_at = now()""",
+                    (image_id, taxon, x1, y1, x2, y2, f"review_{decision}", det_id,
+                     f"labeler:det:{det_id}", reviewer, side))
+    else:   # rejected, uncertain, or no review left
+        cur.execute("UPDATE annotations SET qa_status = 'excluded' WHERE det_id = %s AND source IN %s",
+                    (det_id, REVIEW_SOURCES))
+
+
+@app.delete("/api/reviews/{review_id}")
+def undo_review(review_id: int):
+    """Undo a decision: remove the review and restore the box to its previous state."""
+    conn = _connect()
+    try:
+        with conn, conn.cursor() as cur:
+            cur.execute("DELETE FROM reviews WHERE review_id = %s RETURNING det_id", (review_id,))
+            row = cur.fetchone()
+            if row is None:
+                raise HTTPException(404, "no such review")
+            _sync_annotation(cur, row[0])
+        return {"undone": review_id, "det_id": row[0]}
+    finally:
+        conn.close()
 
 
 @app.post("/api/reviews", status_code=201)
