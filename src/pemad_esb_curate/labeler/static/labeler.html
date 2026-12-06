@@ -7,8 +7,10 @@
   :root { --bg:#f6f6f4; --card:#fff; --ink:#1d1d1b; --quiet:#6b6b66; --line:#dcdcd6;
           --ok:#2e7d4f; --bad:#b3261e; --warn:#a15c00; --acc:#2f5bd3; --pick:#e8eefc; }
   * { box-sizing:border-box; }
-  body { margin:0; font:14px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif; background:var(--bg); color:var(--ink); }
-  header { position:sticky; top:0; z-index:5; background:var(--card); border-bottom:1px solid var(--line);
+  html, body { height:100%; }
+  body { margin:0; font:14px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif; background:var(--bg); color:var(--ink);
+         display:flex; flex-direction:column; overflow:hidden; --card-w:170px; }
+  header { z-index:5; background:var(--card); border-bottom:1px solid var(--line);
            padding:10px 16px; display:flex; flex-wrap:wrap; gap:10px 14px; align-items:end; }
   header label { display:flex; flex-direction:column; font-size:12px; color:var(--quiet); gap:2px; }
   select, input, button { font:inherit; padding:4px 6px; border:1px solid var(--line); border-radius:6px; background:#fff; }
@@ -16,13 +18,14 @@
   #status { margin-left:auto; color:var(--quiet); }
   #keys { padding:6px 16px; font-size:12px; color:var(--quiet); border-bottom:1px solid var(--line); background:#fbfbf9; }
   #keys b { color:var(--ink); }
-  main { display:flex; }
-  #grid { flex:1; display:grid; grid-template-columns:repeat(auto-fill,minmax(170px,1fr)); gap:10px; padding:14px 16px; align-content:start; }
+  main { display:flex; flex:1; min-height:0; }
+  #grid { flex:1; display:grid; grid-template-columns:repeat(auto-fill,minmax(var(--card-w),1fr)); gap:10px; padding:14px 16px;
+          align-content:start; overflow:auto; overscroll-behavior:contain; }
   .card { background:var(--card); border:2px solid transparent; border-radius:8px; overflow:hidden; cursor:pointer;
           box-shadow:0 0 0 1px var(--line); }
   .card.focus { border-color:var(--acc); }
   .card.sel { background:var(--pick); }
-  .card img { width:100%; height:150px; object-fit:contain; background:#111; display:block; }
+  .card img { width:100%; height:calc(var(--card-w) * 0.88); object-fit:contain; background:#111; display:block; }
   .card .meta { padding:6px 8px; font-size:12px; }
   .lab { font-weight:600; } .conf { color:var(--quiet); float:right; }
   .other { color:var(--warn); }
@@ -30,9 +33,10 @@
   .b-confirmed { background:var(--ok); } .b-rejected { background:var(--bad); }
   .b-relabeled { background:var(--acc); } .b-uncertain { background:var(--warn); }
   #more { grid-column:1/-1; margin:6px auto 20px; }
-  aside { width:460px; border-left:1px solid var(--line); background:var(--card); padding:14px 16px;
-          height:calc(100vh - 92px); position:sticky; top:92px; overflow:auto; display:none; }
+  aside { width:480px; border-left:1px solid var(--line); background:var(--card); padding:14px 16px;
+          overflow:auto; overscroll-behavior:contain; display:none; }
   aside.open { display:block; }
+  #ctxview { overflow:auto; max-height:60vh; background:#111; overscroll-behavior:contain; }
   #ctxwrap { position:relative; width:100%; background:#111; }
   #ctxwrap img { width:100%; display:block; }
   #ctxwrap .box { position:absolute; border:2px solid #ffd400; pointer-events:none; }
@@ -42,6 +46,18 @@
   th { color:var(--quiet); font-weight:500; }
   h3 { font-size:13px; margin:14px 0 4px; }
   .bar { display:inline-block; height:8px; background:var(--acc); border-radius:2px; vertical-align:middle; }
+  #progress { padding:5px 16px; font-size:12px; color:var(--quiet); border-bottom:1px solid var(--line); background:#fff;
+              display:flex; gap:14px; align-items:center; flex-wrap:wrap; }
+  #progress .track { width:220px; height:8px; background:#e6e6e1; border-radius:4px; overflow:hidden; display:flex; }
+  #progress .track span { height:100%; }
+  #progress b { color:var(--ink); }
+  .tagchip { display:inline-block; margin:2px 3px 0 0; padding:0 6px; border-radius:9px; font-size:11px;
+             background:#eceae4; color:var(--ink); border:1px solid var(--line); }
+  .tagchip.on { background:var(--acc); color:#fff; border-color:var(--acc); }
+  button.tagchip { cursor:pointer; padding:1px 8px; font-size:12px; }
+  .noteflag { color:var(--warn); }
+  textarea { font:inherit; width:100%; min-height:54px; border:1px solid var(--line); border-radius:6px; padding:4px 6px; }
+  input[type=range] { padding:0; width:110px; }
   #toast { position:fixed; bottom:16px; left:50%; transform:translateX(-50%); background:#222; color:#fff;
            padding:8px 14px; border-radius:8px; display:none; z-index:20; }
 </style>
@@ -54,14 +70,20 @@
   <label>Predicted label <select id="label"><option value="">(any)</option></select></label>
   <label>Status <select id="statusSel"><option value="unreviewed">unreviewed</option>
       <option value="reviewed">reviewed</option><option value="all">all</option></select></label>
+  <label>Decision <select id="decisionSel"><option value="">(any)</option><option>confirmed</option>
+      <option>relabeled</option><option>rejected</option><option>uncertain</option></select></label>
+  <label>Tag <select id="tagSel"><option value="">(any)</option></select></label>
   <label>Score from <input id="minScore" type="number" min="0" max="1" step="0.05" value="0" style="width:70px"></label>
   <label>Sort <select id="sort"><option value="score_desc">score, high first</option>
       <option value="score_asc">score, low first</option><option value="image">by image</option>
       <option value="random">random</option></select></label>
   <button class="primary" id="load">Load</button>
+  <label>Card size <input id="cardSize" type="range" min="120" max="520" step="10" value="170"></label>
   <span id="status"></span>
 </header>
+<div id="progress"></div>
 <div id="keys">Keys: <b>←→↑↓</b> move · <b>C</b> confirm · <b>X</b> reject · <b>U</b> uncertain ·
+  <b>H</b> reject as hermit crab · <b>N</b> note · <b>+/−</b> zoom context ·
   <b>1–9</b> relabel (<span id="labelKeys"></span>) · <b>Space</b> select · <b>A</b> select all ·
   <b>Enter</b> details · <b>Esc</b> close. With cards selected, a key applies to all of them.</div>
 <main>
@@ -72,7 +94,9 @@
 <script>
 (() => {
   const $ = id => document.getElementById(id);
-  const state = { meta: null, items: [], total: 0, focus: 0, selected: new Set(), relabelKeys: [] };
+  const state = { meta: null, items: [], total: 0, focus: 0, selected: new Set(), relabelKeys: [],
+                  tags: [], detail: null, zoom: 1 };
+  const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const store = {
     get(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } },
     set(k, v) { try { window.localStorage.setItem(k, v); } catch (e) { /* storage unavailable */ } },
@@ -102,14 +126,20 @@
 
   async function init() {
     $("reviewer").value = store.get("curate.reviewer") || "";
-    $("reviewer").addEventListener("change", e => store.set("curate.reviewer", e.target.value.trim()));
+    $("reviewer").addEventListener("change", e => { store.set("curate.reviewer", e.target.value.trim()); refreshProgress(); });
     state.meta = await api("/api/meta");
     const opts = state.meta.runs.map(r =>
       `<option value="${r.run_id}">#${r.run_id} ${r.model_name || "?"} · ${r.system || "?"} · ${r.detection_count} det · ${r.reviewed} reviewed</option>`).join("");
-    $("run").innerHTML = opts; $("compare").innerHTML = '<option value="">(none)</option>' + opts;
+    $("run").innerHTML = '<option value="">(any run)</option>' + opts; $("compare").innerHTML = '<option value="">(none)</option>' + opts;
     const last = store.get("curate.run"); if (last && state.meta.runs.some(r => String(r.run_id) === last)) $("run").value = last;
     $("run").addEventListener("change", () => { store.set("curate.run", $("run").value); fillLabels(); });
     fillLabels();
+    await loadTags();
+    const cs = store.get("curate.cardSize"); if (cs) $("cardSize").value = cs;
+    const applySize = () => { document.body.style.setProperty("--card-w", $("cardSize").value + "px");
+                              store.set("curate.cardSize", $("cardSize").value); };
+    $("cardSize").addEventListener("input", applySize); applySize();
+    state.zoom = +(store.get("curate.zoom") || 1);
     $("load").addEventListener("click", () => load(false));
     document.addEventListener("keydown", onKey);
     load(false);
@@ -120,14 +150,45 @@
       min_score: $("minScore").value || 0, sort: $("sort").value, offset, limit: 120 });
     if ($("compare").value) p.set("compare_run_id", $("compare").value);
     if ($("label").value) p.set("label", $("label").value);
+    if ($("decisionSel").value) p.set("decision", $("decisionSel").value);
+    if ($("tagSel").value) p.set("tag", $("tagSel").value);
+    if (!$("run").value) p.delete("run_id");
     return "/api/detections?" + p;
+  }
+  async function loadTags() {
+    try { const t = await api("/api/tags"); state.tags = t.used.map(u => u.tag);
+      const keep = $("tagSel").value;
+      $("tagSel").innerHTML = '<option value="">(any)</option>' +
+        t.used.map(u => `<option value="${esc(u.tag)}">${esc(u.tag)} (${u.n})</option>`).join("");
+      $("tagSel").value = keep; } catch (e) { /* older server */ }
+  }
+  let progTimer = null;
+  function refreshProgress() { clearTimeout(progTimer); progTimer = setTimeout(progress, 250); }
+  async function progress() {
+    const p = new URLSearchParams(query(0).split("?")[1]);
+    ["status", "decision", "tag", "sort", "offset", "limit"].forEach(k => p.delete(k));
+    const who = $("reviewer").value.trim(); if (who) p.set("reviewer", who);
+    try {
+      const g = await api("/api/progress?" + p); const T = g.total || 0;
+      const w = n => T ? (100 * n / T).toFixed(1) + "%" : "0";
+      const pct = T ? Math.round(100 * g.labeled / T) : 0;
+      $("progress").innerHTML = `<span>Queue <b>${g.labeled.toLocaleString()} / ${T.toLocaleString()}</b> boxes labeled (${pct}%)</span>
+        <span class="track" title="confirmed+relabeled · annotated · uncertain · rejected">
+          <span style="width:${w(g.confirmed + g.relabeled)};background:var(--ok)"></span>
+          <span style="width:${w(g.annotated)};background:#7bb58f"></span>
+          <span style="width:${w(g.uncertain)};background:var(--warn)"></span>
+          <span style="width:${w(g.rejected)};background:var(--bad)"></span></span>
+        <span>✓ ${g.confirmed} · → ${g.relabeled} · ? ${g.uncertain} · ✗ ${g.rejected}${g.annotated ? " · annotated " + g.annotated : ""}</span>
+        <span>images fully labeled <b>${g.images_done} / ${g.images_total}</b></span>
+        ${g.mine && who ? `<span>${esc(who)}: <b>${g.mine.today}</b> today · ${g.mine.last_hour} last hour</span>` : ""}`;
+    } catch (e) { $("progress").textContent = "progress unavailable: " + e.message; }
   }
   async function load(append) {
     try {
       const res = await api(query(append ? state.items.length : 0));
       state.items = append ? state.items.concat(res.items) : res.items;
       state.total = res.total; if (!append) { state.focus = 0; state.selected.clear(); closeDetail(); }
-      render();
+      render(); if (!append) refreshProgress();
     } catch (e) { toast(e.message, true); }
   }
 
@@ -136,11 +197,13 @@
     const badge = it.decision ? `<span class="badge b-${it.decision}">${it.decision}</span>`
       : it.known_decision ? `<span class="badge b-${it.known_decision}" title="reviewed in run #${it.known_run_id}">${it.known_decision}${it.known_label ? " · " + it.known_label : ""} (run #${it.known_run_id})</span>`
       : it.ann_label ? `<span class="badge b-confirmed" title="${it.ann_source}">annotated · ${it.ann_label}</span>` : "";
+    const tagHtml = (it.tags || []).map(t => `<span class="tagchip">${esc(t)}</span>`).join("") +
+      (it.notes ? `<span class="noteflag" title="${esc(it.notes)}"> ✎ note</span>` : "");
     const other = it.other_label !== undefined ? `<div class="other">other run: ${it.other_label || "–"}</div>` : "";
     return `<div class="card${i === state.focus ? " focus" : ""}${state.selected.has(it.det_id) ? " sel" : ""}" data-i="${i}">
       <img loading="lazy" src="/media/crop/${it.det_id}" alt="crop ${it.det_id}">
       <div class="meta"><span class="lab">${lab || "(no label)"}</span><span class="conf">${(+it.det_conf).toFixed(2)}</span>
-      ${other}<div style="color:var(--quiet)">${it.year || ""} ${it.region || ""} · #${it.det_id}</div>${badge}</div></div>`;
+      ${other}<div style="color:var(--quiet)">${it.year || ""} ${it.region || ""} · #${it.det_id}</div>${badge}<div>${tagHtml}</div></div></div>`;
   }
   function render() {
     const g = $("grid");
@@ -158,14 +221,24 @@
     if (state.selected.size) return [...state.selected];
     const it = state.items[state.focus]; return it ? [it.det_id] : [];
   }
-  async function decide(decision, corrected_label) {
+  function panelNote(ids) {
+    const d = state.detail;
+    if (!d || !$("detail").classList.contains("open") || ids.length !== 1 || ids[0] !== d.det_id) return { notes: null, tags: [] };
+    return { notes: ($("noteText") || {}).value || null, tags: [...d.tagSet] };
+  }
+  async function decide(decision, corrected_label, extraTags) {
     const reviewer = $("reviewer").value.trim();
     if (!reviewer) { toast("Enter a reviewer name first", true); $("reviewer").focus(); return; }
     const ids = targets(); if (!ids.length) return;
+    const note = panelNote(ids); const tags = [...new Set([...note.tags, ...(extraTags || [])])];
     try {
       await api("/api/reviews", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ det_ids: ids, decision, corrected_label: corrected_label || null, reviewer }) });
-      state.items.forEach(it => { if (ids.includes(it.det_id)) { it.decision = decision; it.corrected_label = corrected_label || null; } });
+        body: JSON.stringify({ det_ids: ids, decision, corrected_label: corrected_label || null, reviewer,
+                               notes: note.notes, tags }) });
+      state.items.forEach(it => { if (ids.includes(it.det_id)) { it.decision = decision; it.corrected_label = corrected_label || null;
+                                                                    it.tags = tags; it.notes = note.notes; } });
+      if (tags.some(t => !state.tags.includes(t))) loadTags();
+      refreshProgress();
       state.selected.clear();
       toast(`${decision}${corrected_label ? " → " + corrected_label : ""}: ${ids.length}`);
       if (state.focus < state.items.length - 1) state.focus += ids.length > 1 ? 0 : 1;
@@ -174,7 +247,9 @@
   }
 
   function onKey(e) {
+    if (e.target.tagName === "TEXTAREA" && e.key === "Escape") { e.target.blur(); return; }
     if (["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName)) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
     const cols = Math.max(1, Math.round($("grid").clientWidth / 180));
     const k = e.key.toLowerCase(); const n = state.items.length; if (!n) return;
     const move = d => { state.focus = Math.min(n - 1, Math.max(0, state.focus + d)); render();
@@ -189,6 +264,11 @@
     else if (k === "c") decide("confirmed");
     else if (k === "x") decide("rejected");
     else if (k === "u") decide("uncertain");
+    else if (k === "h") decide("rejected", null, ["hermit_crab"]);
+    else if (k === "n") { e.preventDefault(); if (!$("detail").classList.contains("open")) openDetail().then(() => $("noteText") && $("noteText").focus());
+                          else if ($("noteText")) $("noteText").focus(); }
+    else if (k === "+" || k === "=") setZoom(state.zoom * 1.5);
+    else if (k === "-" || k === "_") setZoom(state.zoom / 1.5);
     else if (/^[1-9]$/.test(k) && state.relabelKeys[+k - 1]) decide("relabeled", state.relabelKeys[+k - 1]);
     else if (k === "enter") openDetail();
     else if (k === "escape") { state.selected.clear(); closeDetail(); render(); }
@@ -203,15 +283,27 @@
     const boxStyle = b => `left:${pct(b.x1, W)};top:${pct(b.y1, H)};width:${pct(b.x2 - b.x1, W)};height:${pct(b.y2 - b.y1, H)}`;
     const others = d.same_image.filter(o => o.run_id === d.run_id)
       .map(o => `<div class="box other" style="${boxStyle(o)}"></div>`).join("");
-    const ctx = d.eye_width || d.context_path ? `<div id="ctxwrap"><img src="/media/context/${d.run_id}/${d.image_id}" alt="context">
-        ${W ? `<div class="box" style="${boxStyle(d)}"></div>${others}` : ""}</div>
+    const ctx = d.eye_width || d.context_path ? `<div style="display:flex;gap:8px;align-items:center;font-size:12px;color:var(--quiet);margin-bottom:4px">
+        Zoom <input id="zoom" type="range" min="1" max="8" step="0.25" value="${state.zoom}"> <span id="zoomVal">${state.zoom.toFixed(2)}×</span>
+        <span>(+/− keys, or pinch over the image)</span></div><div id="ctxview"><div id="ctxwrap"><img src="/media/context/${d.run_id}/${d.image_id}" alt="context">
+        ${W ? `<div class="box" style="${boxStyle(d)}"></div>${others}` : ""}</div></div>
         ${W ? "" : '<div style="color:var(--quiet)">image size unknown: run curate backfill to draw boxes</div>'}` : "<p>No context image.</p>";
     const genusP = {}; d.probs.filter(p => p.rank === "genus").forEach(p => genusP[p.genus] = +p.prob);
     const probs = d.probs.filter(p => p.rank === "genus" || (genusP[p.genus] ?? 1) >= 0.01).map(p => `<tr><td>${p.rank === "genus" ? "<b>" + p.label + "</b>" : "&nbsp;&nbsp;" + p.label}</td>
         <td>${p.rank === "genus" ? "p(genus)" : "p(species | genus)"}</td>
         <td><span class="bar" style="width:${Math.round(80 * p.prob)}px"></span> ${(+p.prob).toFixed(3)}</td></tr>`).join("");
-    const hist = d.history.length ? d.history.map(h => `<tr><td>${h.decision}${h.corrected_label ? " → " + h.corrected_label : ""}</td>
-        <td>${h.reviewer}</td><td>${(h.reviewed_at || "").slice(0, 16).replace("T", " ")}</td></tr>`).join("")
+    const latest = d.history[0];
+    d.tagSet = new Set(latest ? latest.tags || [] : []); state.detail = d;
+    const chips = () => state.tags.map(t => `<button class="tagchip${d.tagSet.has(t) ? " on" : ""}" data-tag="${esc(t)}">${esc(t)}</button>`).join("");
+    const noteBox = `<h3>Notes and tags</h3>
+      <textarea id="noteText" placeholder="e.g. sea robin (Prionotus) — rare, keep for the record">${esc(latest ? latest.notes : "")}</textarea>
+      <div id="chips">${chips()}</div>
+      <div style="display:flex;gap:6px;margin-top:4px"><input id="newTag" size="14" placeholder="new tag">
+        <button id="saveNote">${latest ? "Save to latest review" : "Saved with your decision"}</button></div>
+      <div style="color:var(--quiet);font-size:12px">Notes and tags go with the next decision you make on this box; Save updates the latest one.</div>`;
+    const hist = d.history.length ? d.history.map(h => `<tr><td>${h.decision}${h.corrected_label ? " → " + h.corrected_label : ""}
+        ${(h.tags || []).map(t => `<span class="tagchip">${esc(t)}</span>`).join("")}${h.notes ? `<div style="color:var(--quiet)">${esc(h.notes)}</div>` : ""}</td>
+        <td>${esc(h.reviewer)}</td><td>${(h.reviewed_at || "").slice(0, 16).replace("T", " ")}</td></tr>`).join("")
         : '<tr><td colspan="3" style="color:var(--quiet)">not reviewed</td></tr>';
     const same = d.same_image.map(o => `<tr><td>#${o.run_id}</td><td>${o.pred_label || "–"}</td><td>${(+o.det_conf).toFixed(2)}</td>
         <td>${o.decision || ""}</td></tr>`).join("") || '<tr><td colspan="4" style="color:var(--quiet)">none</td></tr>';
@@ -219,11 +311,44 @@
         <button id="closeDetail">Close</button></div>
       <div style="color:var(--quiet);margin:2px 0 8px">${d.imagename}<br>${d.year || ""} ${d.region || ""} · run #${d.run_id} ${d.model_name || ""} · detector ${(+d.det_conf).toFixed(3)}</div>
       ${ctx}
+      ${noteBox}
       <h3>Classifier probabilities</h3><table>${probs || '<tr><td style="color:var(--quiet)">none stored</td></tr>'}</table>
       <h3>Review history</h3><table>${hist}</table>
       <h3>Other detections on this image</h3><table><tr><th>run</th><th>label</th><th>score</th><th>review</th></tr>${same}</table>`;
     $("detail").classList.add("open");
     $("closeDetail").addEventListener("click", closeDetail);
+    const bindChips = () => $("chips").querySelectorAll("button").forEach(b => b.addEventListener("click", () => {
+      const t = b.dataset.tag; d.tagSet.has(t) ? d.tagSet.delete(t) : d.tagSet.add(t); b.classList.toggle("on"); }));
+    bindChips();
+    $("newTag").addEventListener("keydown", e => { if (e.key !== "Enter") return;
+      const t = e.target.value.trim().toLowerCase().replace(/\s+/g, "_"); if (!t) return;
+      if (!state.tags.includes(t)) state.tags.push(t); d.tagSet.add(t); e.target.value = "";
+      $("chips").innerHTML = chips(); bindChips(); });
+    $("saveNote").addEventListener("click", async () => {
+      if (!latest) { toast("Make a decision first (C, X, U, H or 1–9); the note goes with it", true); return; }
+      try { await api(`/api/reviews/${latest.review_id}`, { method: "PATCH", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ notes: $("noteText").value, tags: [...d.tagSet] }) });
+        const it = state.items.find(x => x.det_id === d.det_id); if (it) { it.notes = $("noteText").value; it.tags = [...d.tagSet]; }
+        toast("Note saved"); loadTags(); render(); } catch (e) { toast(e.message, true); }
+    });
+    if ($("zoom")) {
+      $("zoom").addEventListener("input", e => setZoom(+e.target.value));
+      $("ctxview").addEventListener("wheel", e => { if (!e.ctrlKey) return; e.preventDefault();
+        setZoom(state.zoom * Math.exp(-e.deltaY / 200)); }, { passive: false });
+      setZoom(state.zoom);
+    }
+  }
+
+  function setZoom(z) {
+    state.zoom = Math.min(8, Math.max(1, z)); store.set("curate.zoom", state.zoom);
+    const wrap = $("ctxwrap"), view = $("ctxview"), d = state.detail; if (!wrap || !view) return;
+    wrap.style.width = (100 * state.zoom) + "%";
+    if ($("zoom")) { $("zoom").value = state.zoom; $("zoomVal").textContent = state.zoom.toFixed(2) + "×"; }
+    const center = () => { if (!d || !d.eye_width) return;
+      const cx = (d.x1 + d.x2) / 2 / d.eye_width, cy = (d.y1 + d.y2) / 2 / d.eye_height;
+      view.scrollLeft = cx * wrap.clientWidth - view.clientWidth / 2;
+      view.scrollTop = cy * wrap.clientHeight - view.clientHeight / 2; };
+    const img = wrap.querySelector("img"); if (img && !img.complete) img.onload = center; else center();
   }
 
   init().catch(e => toast(e.message, true));

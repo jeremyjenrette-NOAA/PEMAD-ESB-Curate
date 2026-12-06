@@ -23,6 +23,7 @@ from .. import config, db
 
 STATIC = Path(__file__).parent / "static"
 REVIEW_SOURCES = ("review_confirmed", "review_relabeled")
+TAGS = ("hermit_crab", "other_taxon", "interesting", "poor_image", "partial", "check_later")
 SORTS = {"score_desc": "q.det_conf DESC", "score_asc": "q.det_conf ASC",
          "image": "q.imagename, q.x1", "random": "random()"}
 
@@ -72,15 +73,9 @@ def meta():
     return {"runs": runs, "taxa": taxa}
 
 
-@app.get("/api/detections")
-def detections(run_id: Optional[int] = None, compare_run_id: Optional[int] = None,
-               system: Optional[str] = None, label: Optional[str] = None,
-               status: str = Query("unreviewed", pattern="^(unreviewed|reviewed|all)$"),
-               min_score: float = 0.0, max_score: float = 1.0,
-               year: Optional[int] = None, region: Optional[str] = None,
-               sort: str = "score_desc", limit: int = Query(120, le=1000), offset: int = 0):
+def _filters(run_id, compare_run_id, system, label, status, decision, tag, min_score, max_score, year, region):
     where = ["q.det_conf BETWEEN %(min_score)s AND %(max_score)s"]
-    p = {"min_score": min_score, "max_score": max_score, "limit": limit, "offset": offset}
+    p = {"min_score": min_score, "max_score": max_score}
     if run_id is not None:
         where.append("q.run_id = %(run_id)s"); p["run_id"] = run_id
     if system:
@@ -93,6 +88,10 @@ def detections(run_id: Optional[int] = None, compare_run_id: Optional[int] = Non
         where.append("k.known_decision IS NULL AND k.ann_label IS NULL")
     elif status == "reviewed":
         where.append("(k.known_decision IS NOT NULL OR k.ann_label IS NOT NULL)")
+    if decision:   # latest decision on this box, here or carried over from another run
+        where.append("k.known_decision = %(decision)s"); p["decision"] = decision
+    if tag:
+        where.append("%(tag)s = ANY(lr.tags)"); p["tag"] = tag
     if year is not None:
         where.append("q.year = %(year)s"); p["year"] = year
     if region:
@@ -106,13 +105,63 @@ def detections(run_id: Optional[int] = None, compare_run_id: Optional[int] = Non
                     AND o.pred_label IS DISTINCT FROM q.pred_label"""
         other_cols = ", o.det_id AS other_det_id, o.pred_label AS other_label"
         p["compare_run_id"] = compare_run_id
-    base = (f"FROM detection_queue q JOIN detection_known k ON k.det_id = q.det_id {join} "
+    base = (f"FROM detection_queue q JOIN detection_known k ON k.det_id = q.det_id {LATEST_NOTE} {join} "
             f"WHERE {' AND '.join(where)}")
+    return base, p, other_cols
+
+
+# this detection's own latest review: its notes and tags
+LATEST_NOTE = """LEFT JOIN LATERAL (SELECT rv.review_id, rv.notes, rv.tags FROM reviews rv WHERE rv.det_id = q.det_id
+                    ORDER BY rv.reviewed_at DESC, rv.review_id DESC LIMIT 1) lr ON TRUE"""
+
+
+@app.get("/api/detections")
+def detections(run_id: Optional[int] = None, compare_run_id: Optional[int] = None,
+               system: Optional[str] = None, label: Optional[str] = None,
+               status: str = Query("unreviewed", pattern="^(unreviewed|reviewed|all)$"),
+               decision: Optional[str] = Query(None, pattern="^(confirmed|rejected|relabeled|uncertain)$"),
+               tag: Optional[str] = None,
+               min_score: float = 0.0, max_score: float = 1.0,
+               year: Optional[int] = None, region: Optional[str] = None,
+               sort: str = "score_desc", limit: int = Query(120, le=1000), offset: int = 0):
+    base, p, other_cols = _filters(run_id, compare_run_id, system, label, status, decision, tag,
+                                   min_score, max_score, year, region)
+    p.update(limit=limit, offset=offset)
     total = _rows(f"SELECT count(*) AS n {base}", p)[0]["n"]
-    items = _rows(f"SELECT q.*, k.known_decision, k.known_label, k.known_run_id, k.ann_label, k.ann_source "
+    items = _rows(f"SELECT q.*, k.known_decision, k.known_label, k.known_run_id, k.ann_label, k.ann_source, "
+                  f"lr.review_id AS latest_review_id, lr.notes, lr.tags "
                   f"{other_cols} {base} ORDER BY {SORTS.get(sort, SORTS['score_desc'])}, q.det_id "
                   f"LIMIT %(limit)s OFFSET %(offset)s", p)
     return {"total": total, "items": items}
+
+
+@app.get("/api/progress")
+def progress(run_id: Optional[int] = None, compare_run_id: Optional[int] = None,
+             system: Optional[str] = None, label: Optional[str] = None,
+             min_score: float = 0.0, max_score: float = 1.0,
+             year: Optional[int] = None, region: Optional[str] = None, reviewer: Optional[str] = None):
+    """How far the current queue (ignoring the status, decision and tag filters) is labeled."""
+    base, p, _ = _filters(run_id, compare_run_id, system, label, "all", None, None,
+                          min_score, max_score, year, region)
+    row = _rows(f"""SELECT count(*) AS total,
+                           count(*) FILTER (WHERE k.known_decision IS NOT NULL OR k.ann_label IS NOT NULL) AS labeled,
+                           count(*) FILTER (WHERE k.known_decision = 'confirmed') AS confirmed,
+                           count(*) FILTER (WHERE k.known_decision = 'relabeled') AS relabeled,
+                           count(*) FILTER (WHERE k.known_decision = 'rejected') AS rejected,
+                           count(*) FILTER (WHERE k.known_decision = 'uncertain') AS uncertain,
+                           count(*) FILTER (WHERE k.known_decision IS NULL AND k.ann_label IS NOT NULL) AS annotated
+                    {base}""", p)[0]
+    row["images_total"] = _rows(f"SELECT count(DISTINCT q.image_id) AS n {base}", p)[0]["n"]
+    row["images_done"] = _rows(f"""SELECT count(*) AS n FROM (SELECT q.image_id {base} GROUP BY q.image_id
+                                   HAVING bool_and(k.known_decision IS NOT NULL OR k.ann_label IS NOT NULL)) x""",
+                               p)[0]["n"]
+    who = (reviewer or "").strip()
+    mine = _rows("""SELECT count(*) FILTER (WHERE reviewed_at >= date_trunc('day', now())) AS today,
+                           count(*) FILTER (WHERE reviewed_at >= now() - interval '1 hour') AS last_hour,
+                           count(*) AS all_time
+                    FROM reviews WHERE reviewer = %(w)s""", {"w": who})[0] if who else {}
+    row["mine"] = mine
+    return row
 
 
 @app.get("/api/detections/{det_id}")
@@ -125,7 +174,7 @@ def detection(det_id: int):
                              JOIN taxa t USING (taxon_id) WHERE p.det_id = %(d)s
                              ORDER BY t.genus, t.rank, p.prob DESC""", {"d": det_id})
     item["history"] = _rows("""SELECT r.review_id, r.decision, t.label AS corrected_label, r.reviewer,
-                                      r.reviewed_at, r.notes, r.source_key
+                                      r.reviewed_at, r.notes, r.tags, r.source_key
                                FROM reviews r LEFT JOIN taxa t ON t.taxon_id = r.corrected_taxon_id
                                WHERE r.det_id = %(d)s ORDER BY r.reviewed_at DESC, r.review_id DESC""",
                             {"d": det_id})
@@ -145,6 +194,19 @@ class ReviewIn(BaseModel):
     corrected_label: Optional[str] = None
     reviewer: str
     notes: Optional[str] = None
+    tags: List[str] = []
+
+
+class NoteIn(BaseModel):
+    notes: Optional[str] = None
+    tags: List[str] = []
+
+
+def _clean_tags(tags: List[str]) -> List[str]:
+    out = sorted({t.strip().lower().replace(" ", "_") for t in tags if t and t.strip()})
+    if any(len(t) > 40 for t in out):
+        raise HTTPException(400, "tags are short words such as hermit_crab")
+    return out
 
 
 @app.post("/api/reviews", status_code=201)
@@ -153,6 +215,8 @@ def review(body: ReviewIn):
         raise HTTPException(400, "decision must be confirmed, rejected, relabeled or uncertain")
     if not body.reviewer.strip():
         raise HTTPException(400, "reviewer is required")
+    tags = _clean_tags(body.tags)
+    notes = (body.notes or "").strip() or None
     if (body.decision == "relabeled") != bool(body.corrected_label):
         raise HTTPException(400, "a relabel needs corrected_label, and only a relabel takes one")
     conn = db.connect()
@@ -174,9 +238,9 @@ def review(body: ReviewIn):
                 if det is None:
                     raise HTTPException(404, f"no detection {det_id}")
                 image_id, top, x1, y1, x2, y2, side = det
-                cur.execute("""INSERT INTO reviews (det_id, decision, corrected_taxon_id, reviewer, notes)
-                               VALUES (%s, %s, %s, %s, %s) RETURNING review_id""",
-                            (det_id, body.decision, corrected, body.reviewer.strip(), body.notes))
+                cur.execute("""INSERT INTO reviews (det_id, decision, corrected_taxon_id, reviewer, notes, tags)
+                               VALUES (%s, %s, %s, %s, %s, %s) RETURNING review_id""",
+                            (det_id, body.decision, corrected, body.reviewer.strip(), notes, tags))
                 review_id = cur.fetchone()[0]
                 if body.decision in ("confirmed", "relabeled"):
                     taxon = corrected if body.decision == "relabeled" else top
@@ -198,6 +262,24 @@ def review(body: ReviewIn):
         return {"reviewed": done}
     finally:
         conn.close()
+
+
+@app.patch("/api/reviews/{review_id}")
+def edit_note(review_id: int, body: NoteIn):
+    """Change the notes and tags of a review without a new decision."""
+    rows = _rows("UPDATE reviews SET notes = %(n)s, tags = %(t)s WHERE review_id = %(r)s "
+                 "RETURNING review_id, det_id, notes, tags",
+                 {"n": (body.notes or "").strip() or None, "t": _clean_tags(body.tags), "r": review_id})
+    if not rows:
+        raise HTTPException(404, "no such review")
+    return rows[0]
+
+
+@app.get("/api/tags")
+def tags():
+    used = _rows("SELECT t AS tag, count(*) AS n FROM reviews, unnest(tags) t GROUP BY t ORDER BY n DESC")
+    preset = [t for t in TAGS if t not in {u["tag"] for u in used}]
+    return {"preset": list(TAGS), "used": used + [{"tag": t, "n": 0} for t in preset]}
 
 
 @app.get("/media/crop/{det_id}", include_in_schema=False)
