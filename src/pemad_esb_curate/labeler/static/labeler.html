@@ -9,7 +9,7 @@
   * { box-sizing:border-box; }
   html, body { height:100%; }
   body { margin:0; font:14px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif; background:var(--bg); color:var(--ink);
-         display:flex; flex-direction:column; overflow:hidden; --card-w:170px; }
+         display:flex; flex-direction:column; overflow:hidden; }
   header { z-index:5; background:var(--card); border-bottom:1px solid var(--line);
            padding:10px 16px; display:flex; flex-wrap:wrap; gap:10px 14px; align-items:end; }
   header label { display:flex; flex-direction:column; font-size:12px; color:var(--quiet); gap:2px; }
@@ -19,13 +19,13 @@
   #keys { padding:6px 16px; font-size:12px; color:var(--quiet); border-bottom:1px solid var(--line); background:#fbfbf9; }
   #keys b { color:var(--ink); }
   main { display:flex; flex:1; min-height:0; }
-  #grid { flex:1; display:grid; grid-template-columns:repeat(auto-fill,minmax(var(--card-w),1fr)); gap:10px; padding:14px 16px;
-          align-content:start; overflow:auto; overscroll-behavior:contain; }
+  #grid { flex:1; display:grid; grid-template-columns:repeat(auto-fill,minmax(170px,1fr)); gap:10px; padding:14px 16px;
+          align-content:start; grid-auto-rows:max-content; overflow:auto; overscroll-behavior:contain; }
   .card { background:var(--card); border:2px solid transparent; border-radius:8px; overflow:hidden; cursor:pointer;
           box-shadow:0 0 0 1px var(--line); }
   .card.focus { border-color:var(--acc); }
   .card.sel { background:var(--pick); }
-  .card img { width:100%; height:calc(var(--card-w) * 0.88); object-fit:contain; background:#111; display:block; }
+  .card img { width:100%; height:150px; object-fit:contain; background:#111; display:block; }
   .card .meta { padding:6px 8px; font-size:12px; }
   .lab { font-weight:600; } .conf { color:var(--quiet); float:right; }
   .other { color:var(--warn); }
@@ -37,7 +37,8 @@
           overflow:auto; overscroll-behavior:contain; display:none; }
   aside.open { display:block; }
   #ctxview { overflow:auto; max-height:60vh; background:#111; overscroll-behavior:contain; }
-  #ctxwrap { position:relative; width:100%; background:#111; }
+  #ctxwrap { position:relative; width:100%; background:#111; flex:none; }
+  #ctxwrap img { height:auto; max-width:none; }
   #ctxwrap img { width:100%; display:block; }
   #ctxwrap .box { position:absolute; border:2px solid #ffd400; pointer-events:none; }
   #ctxwrap .box.other { border-color:#7fd3ff; border-style:dashed; }
@@ -78,7 +79,6 @@
       <option value="score_asc">score, low first</option><option value="image">by image</option>
       <option value="random">random</option></select></label>
   <button class="primary" id="load">Load</button>
-  <label>Card size <input id="cardSize" type="range" min="120" max="520" step="10" value="170"></label>
   <span id="status"></span>
 </header>
 <div id="progress"></div>
@@ -135,10 +135,6 @@
     $("run").addEventListener("change", () => { store.set("curate.run", $("run").value); fillLabels(); });
     fillLabels();
     await loadTags();
-    const cs = store.get("curate.cardSize"); if (cs) $("cardSize").value = cs;
-    const applySize = () => { document.body.style.setProperty("--card-w", $("cardSize").value + "px");
-                              store.set("curate.cardSize", $("cardSize").value); };
-    $("cardSize").addEventListener("input", applySize); applySize();
     state.zoom = +(store.get("curate.zoom") || 1);
     $("load").addEventListener("click", () => load(false));
     document.addEventListener("keydown", onKey);
