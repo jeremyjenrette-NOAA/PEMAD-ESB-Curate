@@ -20,3 +20,13 @@ def image_root() -> Path:
 def migrations_dir() -> Path:
     # db/migrations at the repo root (two levels above src/pemad_esb_curate)
     return Path(__file__).resolve().parents[2] / "db" / "migrations"
+
+
+def runs_dir() -> Path:
+    """Local, uncommitted outputs (snapshots, run plans): runs/ at the repo root."""
+    return Path(os.environ.get("CURATE_RUNS_DIR", Path(__file__).resolve().parents[2] / "runs"))
+
+
+def gcs_prefix() -> str:
+    """Your folder in the inference output bucket (PEMAD_GCS_PREFIX), e.g. jeremy."""
+    return os.environ.get("PEMAD_GCS_PREFIX", "")

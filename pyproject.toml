@@ -11,6 +11,7 @@ requires-python = ">=3.9"
 dependencies = [
     "pandas>=1.5",
     "psycopg2-binary>=2.9",
+    "PyYAML>=6.0",
 ]
 
 [project.optional-dependencies]

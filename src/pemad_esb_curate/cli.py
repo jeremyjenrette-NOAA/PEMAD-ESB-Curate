@@ -15,6 +15,9 @@ r"""`curate` command line.
                                          load a run's detections into the database
     curate import-viewer-reviews --backup viewer_dev_backup.sql
                                          bring the old Cloud SQL viewer's reviews across
+    curate run runs/specs/<name>.yaml    one inference run from a spec: frames, trigger, wait,
+                                         export, ingest; run it again to continue where it stopped
+    curate runs [<name> [--purpose ...]] every run plan with its purpose, status and review progress
     curate backfill                      fill run image sizes for runs ingested before 0004
     curate serve [--port 8001]           the review labeler, at http://localhost:8001
     curate snapshot                      dump the database to runs/curate_<time>.dump (for sharing or backup)
@@ -125,16 +128,13 @@ def cmd_export_frames(args):
     names. N is in recorded frames whatever the source's density, so the
     sample is equally dense across years."""
     from . import db
-    from .frames import step_for
+    from .frames import read_section_frames, sample_sections
     sections = pd.read_csv(args.sections)["section_id"].dropna().unique().tolist()
-    conn = db.connect(args.dsn)
-    df = pd.read_sql("SELECT section_id, frame_key, ts, frame_stride FROM frames "
-                     "WHERE section_id = ANY(%(s)s) ORDER BY section_id, ts", conn, params={"s": sections})
+    df = read_section_frames(db.connect(args.dsn), sections)
     missing = sorted(set(sections) - set(df["section_id"]))
     if missing:
         print(f"warning: {len(missing)} sections not in the frame index, e.g. {missing[:3]}")
-    step = df["frame_stride"].map(lambda st: step_for(args.one_in, int(st)))
-    df = df[df.groupby("section_id").cumcount() % step == 0]
+    df = sample_sections(df, args.one_in)
     Path(args.out).write_text("\n".join(df["frame_key"] + args.ext) + "\n")
     print(f"{len(df)} frames from {df['section_id'].nunique()} sections -> {args.out}")
 
@@ -161,6 +161,50 @@ def cmd_import_viewer_reviews(args):
         print("dry run: nothing written")
         return
     print(f"written: {V.write_reviews(db.connect(args.dsn), rows)}")
+
+
+def cmd_run(args):
+    from . import db, runplan
+    try:
+        spec = runplan.load_spec(args.spec)
+    except runplan.SpecError as e:
+        sys.exit(str(e))
+    conn = db.connect(args.dsn)
+    ctx = runplan.Context(dry_run=args.dry_run, yes=args.yes, wait=not args.no_wait)
+    try:
+        plan = runplan.run_plan(conn, spec, ctx, redo=args.redo, until=args.until)
+    except runplan.PlanError as e:
+        sys.exit(f"{spec.name}: {e}")
+    if plan:
+        print(f"{plan['name']}: {plan['status']}" + (f", run #{plan['run_id']}" if plan["run_id"] else ""))
+
+
+def cmd_runs(args):
+    from . import db, runplan
+    conn = db.connect(args.dsn)
+    if args.name:
+        plan = runplan.get_plan(conn, args.name)
+        if not plan:
+            sys.exit(f"no run plan named {args.name}")
+        if args.purpose:
+            runplan.update_plan(conn, plan["plan_id"], purpose=" ".join(args.purpose.split()))
+            plan = runplan.get_plan(conn, args.name)
+        for k, v in plan.items():
+            if v is not None:
+                print(f"{k:16s} {v}")
+        return
+    rows = runplan.list_plans(conn)
+    if not rows:
+        print("no run plans yet: write runs/specs/<name>.yaml and run `curate run` on it")
+        return
+    for r in rows:
+        state = r["status"] + (f" at {r['failed_step']}" if r["status"] == "failed" else "")
+        run = f"run #{r['run_id']}, {r['reviewed']}/{r['detections']} reviewed" if r["run_id"] else "not loaded"
+        print(f"{r['name']}  [{r['system']}, {state}, {run}]")
+        print(f"    {r['model_name'] or '?'}; {r['data_summary'] or 'data not recorded'}")
+        print(f"    {r['purpose'] or '(no purpose yet: curate runs ' + r['name'] + ' --purpose \'...\')'}")
+        if r["status"] == "failed" and r["error"]:
+            print(f"    error: {r['error'][:300]}")
 
 
 def cmd_backfill(args):
@@ -249,6 +293,24 @@ def build_parser():
     iv.add_argument("--backup", required=True, help="the .sql dump of the old viewer database")
     iv.add_argument("--dry-run", action="store_true")
     iv.set_defaults(func=cmd_import_viewer_reviews)
+
+    rn = sub.add_parser("run", help="one inference run from a spec file, resumable")
+    rn.add_argument("spec", help="the run spec, e.g. runs/specs/star-gb-2022.yaml")
+    rn.add_argument("--yes", action="store_true", help="trigger without asking (the step that costs money)")
+    rn.add_argument("--no-wait", action="store_true",
+                    help="check the Cloud Batch job once and stop if it is still running")
+    rn.add_argument("--redo", choices=["frames", "trigger", "wait", "export", "ingest"],
+                    help="run this step again, then the ones after it")
+    rn.add_argument("--until", choices=["frames", "trigger", "wait", "export", "ingest"],
+                    help="stop after this step")
+    rn.add_argument("--dry-run", action="store_true",
+                    help="check the spec, count the frames and show the trigger command; write nothing")
+    rn.set_defaults(func=cmd_run)
+
+    rs = sub.add_parser("runs", help="run plans: purpose, status, review progress")
+    rs.add_argument("name", nargs="?", help="show one plan in full")
+    rs.add_argument("--purpose", help="with a name: record why that run exists (for runs loaded before plans)")
+    rs.set_defaults(func=cmd_runs)
 
     sub.add_parser("backfill", help="fill run image sizes for runs ingested before 0004").set_defaults(
         func=cmd_backfill)

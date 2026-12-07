@@ -57,7 +57,64 @@ curate export-frames --sections chosen_sections.csv --one-in 5 --out frames.txt
 pemad-infer build-input --model <cascade> --habcam frames.txt --upload gs://.../inputs/<name>.json
 ```
 
-## Inference runs and reviews
+## One-command inference runs
+
+Write a spec, then run it. The spec lives in `runs/specs/` (not committed) and says what the run is
+and why:
+
+```yaml
+# runs/specs/star-gb-2022-audit.yaml
+name: star-gb-2022-audit            # names the run, its assets folder and its run card
+system: star
+purpose: Audit the star classifier on 2022 Georges Bank sections.
+model:
+  type: star-cascade                # key in model_runtime_definitions.json
+  dir: ~/saltnoaa/PEMAD-ESB-Inference/models/24star_yolo12m_gcp_20261205_001652_cls
+  config: ~/saltnoaa/PEMAD-ESB-Inference/configs/two_stage/template.yaml
+stereo_side: left
+data:
+  sections: gb_2022_sections.csv    # a section_id column (or a list); or images: names.txt
+  one_in: 5
+gcs_prefix: jeremy                  # or set PEMAD_GCS_PREFIX
+export:
+  context_for: detections           # the default; `all` writes a thumbnail for every frame
+```
+
+`model.dir` is a training output folder: `weights/best.pt` is the detector, and the one
+`weights/*_tax.pt` and `weights/*_taxonomy.json` are staged as `classifier_weights` and
+`taxonomy_json`. Give `model.name`, `model.weights` and `model.extra_weights` instead to name files
+one by one.
+
+```bash
+pip install -e ~/saltnoaa/PEMAD-ESB-Inference   # same environment; needs gcloud credentials
+curate init-db                                    # applies 0012 (run_plans)
+curate run runs/specs/star-gb-2022-audit.yaml --dry-run   # check the spec, count frames, show the trigger
+curate run runs/specs/star-gb-2022-audit.yaml             # frames, trigger, wait, export, ingest
+curate runs                                       # every run: purpose, status, review progress
+```
+
+`curate run` goes through five steps and records each one in `run_plans`; running the same command
+again carries on from where it stopped:
+
+| Step | Does | Was |
+| --- | --- | --- |
+| frames | one recorded frame in N from the sections -> `runs/plans/<name>/frames.txt` | `curate export-frames` |
+| trigger | stage weights and config, build the input, write the run card, trigger the DAG | `pemad-infer trigger` |
+| wait | find this run's Cloud Batch job and wait for it | `--wait`, `pemad-infer status` |
+| export | crops, thumbnails, manifest -> `$CURATE_IMAGE_ROOT/viewer_assets_<name>/` | `pemad-infer export-viewer-assets --no-zip` |
+| ingest | load into the database; the labeler's run menu shows the name and purpose | `curate ingest-run` |
+
+- Only `trigger` costs money, so it asks first; `--yes` skips the question.
+- `--no-wait` checks the job once and stops if it is still running; Ctrl-C while waiting is safe too.
+- A failed step is recorded with its error (`curate runs`), and the next `curate run` starts there.
+- `--redo export` (or any step) runs that step again and the ones after it; `--until frames` stops early.
+- Rewording `purpose` is always fine. Changing the model, data or settings after a run was triggered is
+  refused: give the spec a new name, or pass `--redo trigger` to run it again.
+- The purpose is written into the run card and the exported manifest as a `plan` block.
+- Runs loaded before 0012 got plans named after their output folder (`star-on-crab2022`); record why
+  they exist with `curate runs star-on-crab2022 --purpose "..."`.
+
+## Inference runs and reviews (step by step)
 
 ```bash
 curate init-db      # applies 0003 (frame stride, run columns, run_images)

@@ -38,6 +38,23 @@ def step_for(one_in: int, stride: int) -> int:
     return one_in // stride
 
 
+def read_section_frames(conn, sections) -> pd.DataFrame:
+    """Every indexed frame of the given sections, in time order within each section."""
+    return pd.read_sql("SELECT section_id, frame_key, ts, frame_stride FROM frames "
+                       "WHERE section_id = ANY(%(s)s) ORDER BY section_id, ts", conn,
+                       params={"s": list(sections)})
+
+
+def sample_sections(df: pd.DataFrame, one_in: int) -> pd.DataFrame:
+    """One recorded frame in `one_in` from each section, keeping time order.
+    `df` is read_section_frames' output; N counts recorded frames whatever the
+    source's density, so the sample is equally dense across years."""
+    if df.empty:
+        return df
+    step = df["frame_stride"].map(lambda st: step_for(one_in, int(st)))
+    return df[df.groupby("section_id").cumcount() % step == 0]
+
+
 def frame_key(names: pd.Series) -> pd.Series:
     """'202203.20220515.040027999.2549.png' -> '202203.20220515.040027999.2549'."""
     return names.astype(str).str.replace(r"\.(png|tif|tiff|jpg|jpeg)$", "", regex=True, case=False)
