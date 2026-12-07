@@ -24,7 +24,7 @@ from .. import config, db
 STATIC = Path(__file__).parent / "static"
 REVIEW_SOURCES = ("review_confirmed", "review_relabeled")
 TAGS = ("predation", "scallop", "scallop_live", "scallop_clapper", "scallop_dead", "prey_scallop_live", "prey_scallop_clapper",
-        "prey_scallop_dead", "hermit_crab", "other_taxon", "interesting", "poor_image", "partial", "check_later")
+        "prey_scallop_dead", "hermit_crab", "brittle_star", "other_taxon", "interesting", "poor_image", "partial", "check_later")
 SORTS = {"score_desc": "q.det_conf DESC", "score_asc": "q.det_conf ASC",
          "image": "q.imagename, q.x1", "random": "random()"}
 
@@ -167,6 +167,51 @@ LATEST_NOTE = """LEFT JOIN LATERAL (SELECT rv.review_id, rv.notes, rv.tags FROM 
                     ORDER BY rv.reviewed_at DESC, rv.review_id DESC LIMIT 1) lr ON TRUE"""
 
 
+def _iou(a, b) -> float:
+    iw = max(0.0, min(a["x2"], b["x2"]) - max(a["x1"], b["x1"]))
+    ih = max(0.0, min(a["y2"], b["y2"]) - max(a["y1"], b["y1"]))
+    inter = iw * ih
+    union = (a["x2"] - a["x1"]) * (a["y2"] - a["y1"]) + (b["x2"] - b["x1"]) * (b["y2"] - b["y1"]) - inter
+    return inter / union if union > 0 else 0.0
+
+
+def _image_boxes(image_id: int, system: str, side: str) -> list:
+    """The physical boxes on one eye of one image for one system: detections from
+    every run, grouped when they overlap (IoU >= 0.5), plus accepted annotations
+    (original, reviewed or drawn). A box is labeled when any of its detections
+    carries a review (here or carried over) or an annotation covers it."""
+    p = {"i": image_id, "s": system, "e": side}
+    dets = _rows(f"""SELECT q.det_id, q.run_id, q.pred_label, q.det_conf, q.x1, q.y1, q.x2, q.y2,
+                            k.known_decision, k.known_label, k.known_run_id, k.ann_label
+                     FROM detection_queue q {KNOWN}
+                     WHERE q.image_id = %(i)s AND q.system = %(s)s AND q.stereo_side = %(e)s
+                     ORDER BY q.det_conf DESC""", p)
+    anns = _rows("""SELECT a.ann_id, t.label, a.x1, a.y1, a.x2, a.y2, a.source, a.annotator, a.det_id
+                    FROM annotations a JOIN taxa t USING (taxon_id)
+                    WHERE a.image_id = %(i)s AND t.system = %(s)s AND a.stereo_side = %(e)s
+                      AND a.qa_status = 'accepted' ORDER BY a.ann_id""", p)
+    boxes = []
+    for d in dets:
+        hit = next((b for b in boxes if _iou(b, d) >= 0.5), None)
+        if hit is None:
+            hit = {"x1": d["x1"], "y1": d["y1"], "x2": d["x2"], "y2": d["y2"], "dets": [], "anns": []}
+            boxes.append(hit)
+        hit["dets"].append({k: d[k] for k in ("det_id", "run_id", "pred_label", "det_conf")})
+        if d["known_decision"] and not hit.get("decision"):
+            hit.update(decision=d["known_decision"], label=d["known_label"], via_run=d["known_run_id"])
+    for a in anns:
+        hit = next((b for b in boxes if _iou(b, a) >= 0.5), None)
+        if hit is None:
+            hit = {"x1": a["x1"], "y1": a["y1"], "x2": a["x2"], "y2": a["y2"], "dets": [], "anns": []}
+            boxes.append(hit)
+        hit["anns"].append({k: a[k] for k in ("ann_id", "label", "source", "annotator")})
+    for b in boxes:
+        b["labeled"] = bool(b.get("decision") or b["anns"])
+        if not b.get("label") and b["anns"]:
+            b["label"] = b["anns"][0]["label"]
+    return boxes
+
+
 @app.get("/api/detections")
 def detections(run_id: Optional[int] = None, compare_run_id: Optional[int] = None,
                system: Optional[str] = None, label: Optional[str] = None,
@@ -184,6 +229,16 @@ def detections(run_id: Optional[int] = None, compare_run_id: Optional[int] = Non
                   f"lr.review_id AS latest_review_id, lr.notes, lr.tags, (ist.image_id IS NOT NULL) AS image_complete "
                   f"{other_cols} {base} ORDER BY {SORTS.get(sort, SORTS['score_desc'])}, q.det_id "
                   f"LIMIT %(limit)s OFFSET %(offset)s", p)
+    keys = {(it["image_id"], it["system"], it["stereo_side"]) for it in items}
+    if keys:
+        left = _rows(f"""SELECT q.image_id, q.system, q.stereo_side,
+                                count(*) FILTER (WHERE k.known_decision IS NULL AND k.ann_label IS NULL) AS n
+                         FROM detection_queue q {KNOWN}
+                         WHERE q.image_id = ANY(%(ids)s) GROUP BY 1, 2, 3""",
+                     {"ids": sorted({k[0] for k in keys})})
+        n = {(r["image_id"], r["system"], r["stereo_side"]): r["n"] for r in left}
+        for it in items:
+            it["image_unlabeled"] = n.get((it["image_id"], it["system"], it["stereo_side"]), 0)
     return {"total": total, "items": items}
 
 
@@ -235,20 +290,13 @@ def detection(det_id: int):
                                FROM reviews r LEFT JOIN taxa t ON t.taxon_id = r.corrected_taxon_id
                                WHERE r.det_id = %(d)s ORDER BY r.reviewed_at DESC, r.review_id DESC""",
                             {"d": det_id})
-    item["same_image"] = _rows("""SELECT det_id, run_id, model_name, pred_label, det_conf, decision,
-                                         x1, y1, x2, y2
-                                  FROM detection_queue WHERE image_id = %(i)s AND det_id <> %(d)s
-                                  ORDER BY run_id, det_conf DESC""", {"i": item["image_id"], "d": det_id})
+    item["boxes"] = _image_boxes(item["image_id"], item["system"], item["stereo_side"])
+    for b in item["boxes"]:
+        b["current"] = any(d["det_id"] == det_id for d in b["dets"])
     st = _rows("""SELECT complete, completed_by, completed_at, stereo_side FROM image_status
                   WHERE image_id = %(i)s AND system = %(s)s""", {"i": item["image_id"], "s": item["system"]})
     item["image_status"] = st[0] if st else None
-    item["image_unlabeled"] = _rows(f"""SELECT count(*) AS n FROM detection_queue q {KNOWN}
-                                        WHERE q.run_id = %(r)s AND q.image_id = %(i)s
-                                          AND k.known_decision IS NULL AND k.ann_label IS NULL""",
-                                    {"r": item["run_id"], "i": item["image_id"]})[0]["n"]
-    item["annotations"] = _rows("""SELECT a.ann_id, t.label, a.x1, a.y1, a.x2, a.y2, a.source, a.qa_status
-                                   FROM annotations a JOIN taxa t USING (taxon_id)
-                                   WHERE a.image_id = %(i)s ORDER BY a.ann_id""", {"i": item["image_id"]})
+    item["image_unlabeled"] = sum(not b["labeled"] for b in item["boxes"])
     return item
 
 
@@ -400,10 +448,7 @@ def mark_complete(image_id: int, body: CompleteIn):
                   {"i": image_id, "s": system})
     if other and other[0]["stereo_side"] != side:
         raise HTTPException(409, f"already complete in the {other[0]['stereo_side']} eye ({other[0]['completed_by']})")
-    left = _rows(f"""SELECT count(*) AS n FROM detection_queue q {KNOWN}
-                     WHERE q.run_id = %(r)s AND q.image_id = %(i)s
-                       AND k.known_decision IS NULL AND k.ann_label IS NULL""",
-                 {"r": body.run_id, "i": image_id})[0]["n"]
+    left = sum(not b["labeled"] for b in _image_boxes(image_id, system, side))
     if left and not body.force:
         raise HTTPException(409, f"{left} box(es) on this image are not labeled yet")
     _rows("""INSERT INTO image_status (image_id, system, complete, completed_by, stereo_side)
@@ -413,6 +458,56 @@ def mark_complete(image_id: int, body: CompleteIn):
                                      THEN image_status.completed_by ELSE EXCLUDED.completed_by END""",
           {"i": image_id, "s": system, "by": f"labeler:{body.reviewer.strip()}", "side": side})
     return {"image_id": image_id, "system": system, "stereo_side": side, "complete": True}
+
+
+class DrawIn(BaseModel):
+    run_id: int
+    label: str
+    x1: float
+    y1: float
+    x2: float
+    y2: float
+    reviewer: str
+
+
+@app.post("/api/images/{image_id}/annotations", status_code=201)
+def draw_box(image_id: int, body: DrawIn):
+    """A box the detector missed, drawn on the run's eye image (eye pixel coordinates)."""
+    import uuid
+    if not body.reviewer.strip():
+        raise HTTPException(400, "reviewer is required")
+    run = _rows("""SELECT m.system, COALESCE(r.stereo_side, 'left') AS side, ri.width, ri.height
+                   FROM runs r JOIN models m USING (model_id)
+                   LEFT JOIN run_images ri ON ri.run_id = r.run_id AND ri.image_id = %(i)s
+                   WHERE r.run_id = %(r)s""", {"r": body.run_id, "i": image_id})
+    if not run:
+        raise HTTPException(404, "no such run")
+    system, side, W, H = run[0]["system"], run[0]["side"], run[0]["width"], run[0]["height"]
+    taxon = _rows("SELECT taxon_id, system FROM taxa WHERE label = %(l)s", {"l": body.label})
+    if not taxon or taxon[0]["system"] != system:
+        raise HTTPException(400, f"{body.label} is not a {system} label")
+    x1, x2 = sorted((body.x1, body.x2)); y1, y2 = sorted((body.y1, body.y2))
+    if W and H:
+        x1, x2 = max(0.0, x1), min(float(W), x2); y1, y2 = max(0.0, y1), min(float(H), y2)
+    if x2 - x1 < 3 or y2 - y1 < 3:
+        raise HTTPException(400, "box too small")
+    row = _rows("""INSERT INTO annotations (image_id, taxon_id, x1, y1, x2, y2, source, source_key, annotator,
+                                            stereo_side)
+                   VALUES (%(i)s, %(t)s, %(x1)s, %(y1)s, %(x2)s, %(y2)s, 'manual_labeler', %(k)s, %(a)s, %(e)s)
+                   RETURNING ann_id""",
+                {"i": image_id, "t": taxon[0]["taxon_id"], "x1": x1, "y1": y1, "x2": x2, "y2": y2,
+                 "k": f"labeler:draw:{uuid.uuid4()}", "a": body.reviewer.strip(), "e": side})
+    return {"ann_id": row[0]["ann_id"] if row else None}
+
+
+@app.delete("/api/annotations/{ann_id}")
+def delete_drawn(ann_id: int):
+    """Remove a box drawn in the labeler (other annotations are not the labeler's to delete)."""
+    row = _rows("DELETE FROM annotations WHERE ann_id = %(a)s AND source = 'manual_labeler' RETURNING ann_id",
+                {"a": ann_id})
+    if not row:
+        raise HTTPException(404, "no drawn box with that id")
+    return {"deleted": ann_id}
 
 
 @app.patch("/api/reviews/{review_id}")

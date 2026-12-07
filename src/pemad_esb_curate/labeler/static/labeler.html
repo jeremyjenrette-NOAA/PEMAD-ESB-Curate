@@ -41,7 +41,17 @@
   #ctxwrap img { height:auto; max-width:none; }
   #ctxwrap img { width:100%; display:block; }
   #ctxwrap .box { position:absolute; border:2px solid #ffd400; pointer-events:none; }
-  #ctxwrap .box.other { border-color:#7fd3ff; border-style:dashed; }
+  #ctxwrap .box.other { border-color:#ff9d2e; border-style:dashed; }
+  #ctxwrap .box.done { border:1px solid #5fd38a; }
+  #ctxwrap .box.drawn { border:2px solid #5fd38a; }
+  #ctxwrap .box.draft { border:2px dashed #fff; }
+  #ctxwrap .box span { position:absolute; left:-1px; top:-15px; font-size:10px; line-height:13px; padding:0 3px;
+                       background:rgba(0,0,0,.7); color:#fff; white-space:nowrap; }
+  #ctxwrap.drawing { cursor:crosshair; }
+  #ctxwrap.drawing img { pointer-events:none; }
+  #picker { margin-top:6px; padding:6px; border:1px solid var(--acc); border-radius:6px; background:var(--pick); font-size:12px; }
+  #picker button { margin:2px; }
+  .allok { color:var(--ok); }
   table { border-collapse:collapse; width:100%; font-size:12px; margin:6px 0 12px; }
   td, th { border-bottom:1px solid var(--line); padding:3px 4px; text-align:left; }
   th { color:var(--quiet); font-weight:500; }
@@ -84,7 +94,7 @@
 </header>
 <div id="progress"></div>
 <div id="keys">Keys: <b>←→↑↓</b> move · <b>C</b> confirm · <b>X</b> reject · <b>U</b> uncertain ·
-  <b>H</b> reject as hermit crab · <b>S</b>/<b>K</b>/<b>D</b> reject as live / clapper / dead scallop · <b>Z</b> undo · <b>I</b> image complete ·
+  <b>H</b> reject as hermit crab · <b>S</b>/<b>K</b>/<b>D</b> reject as live / clapper / dead scallop · <b>Z</b> undo · <b>I</b> image complete · <b>R</b> draw a missed box · <b>B</b> reject as brittle star ·
   with predation on, <b>S/K/D</b> record the prey instead · <b>P</b> tag predation · <b>N</b> note · <b>+/−</b> zoom context ·
   <b>1–9</b> relabel (<span id="labelKeys"></span>) · <b>Space</b> select · <b>A</b> select all ·
   <b>Enter</b> details · <b>Esc</b> close. With cards selected, a key applies to all of them.</div>
@@ -203,7 +213,8 @@
     return `<div class="card${i === state.focus ? " focus" : ""}${state.selected.has(it.det_id) ? " sel" : ""}" data-i="${i}">
       <img loading="lazy" src="/media/crop/${it.det_id}" alt="crop ${it.det_id}">
       <div class="meta"><span class="lab">${lab || "(no label)"}</span><span class="conf">${(+it.det_conf).toFixed(2)}</span>
-      ${other}<div style="color:var(--quiet)">${it.year || ""} ${it.region || ""} · #${it.det_id}${it.image_complete ? ' · <span title="image complete">▣</span>' : ""}</div>${badge}<div>${tagHtml}</div></div></div>`;
+      ${other}<div style="color:var(--quiet)">${it.year || ""} ${it.region || ""} · #${it.det_id}${it.image_complete ? ' · <span title="image complete" class="allok">▣</span>'
+        : it.image_unlabeled === 0 ? ' · <span title="every box on this image is labeled: press I to mark it complete" class="allok">☑</span>' : ""}</div>${badge}<div>${tagHtml}</div></div></div>`;
   }
   function render() {
     const g = $("grid");
@@ -254,6 +265,11 @@
     if (e.target.tagName === "TEXTAREA" && e.key === "Escape") { e.target.blur(); return; }
     if (["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName)) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (state.draft) {
+      if (e.key === "Escape") { e.preventDefault(); cancelDraw(); }
+      else if (/^[1-9]$/.test(e.key) && state.draft.labels[+e.key - 1]) { e.preventDefault(); saveDraw(state.draft.labels[+e.key - 1]); }
+      return;
+    }
     const cols = Math.max(1, Math.round($("grid").clientWidth / 180));
     const k = e.key.toLowerCase(); const n = state.items.length; if (!n) return;
     const move = d => { state.focus = Math.min(n - 1, Math.max(0, state.focus + d)); render();
@@ -269,6 +285,8 @@
     else if (k === "x") decide("rejected");
     else if (k === "u") decide("uncertain");
     else if (k === "h") decide("rejected", null, ["hermit_crab"]);
+    else if (k === "b") decide("rejected", null, ["brittle_star"]);
+    else if (k === "r") startDraw();
     else if (["s", "k", "d"].includes(k)) {
       const st = { s: "live", k: "clapper", d: "dead" }[k];
       if (predationOn()) toggleTag("prey_scallop_" + st);    // a predator eating a scallop
@@ -286,19 +304,22 @@
     else if (k === "escape") { state.selected.clear(); closeDetail(); render(); }
   }
 
-  function closeDetail() { $("detail").classList.remove("open"); }
+  function closeDetail() { if (state.draft || state.cancelDrawing) cancelDraw(); $("detail").classList.remove("open"); }
   async function openDetail() {
     const it = state.items[state.focus]; if (!it) return;
+    if (state.draft) { state.draft = null; }
+    if (state.cancelDrawing) { state.cancelDrawing(); state.cancelDrawing = null; }
     const d = await api(`/api/detections/${it.det_id}`);
     if (!state.detail || state.detail.det_id !== d.det_id) state.zoom = 1;   // every new card starts unzoomed
     const W = d.eye_width || 0, H = d.eye_height || 0;
     const pct = (v, total) => total ? (100 * v / total).toFixed(2) + "%" : "0";
     const boxStyle = b => `left:${pct(b.x1, W)};top:${pct(b.y1, H)};width:${pct(b.x2 - b.x1, W)};height:${pct(b.y2 - b.y1, H)}`;
-    const others = d.same_image.filter(o => o.run_id === d.run_id)
-      .map(o => `<div class="box other" style="${boxStyle(o)}"></div>`).join("");
+    const others = d.boxes.map((b, i) => b.current ? "" : `<div class="box ${b.labeled ? (b.dets.length ? "done" : "drawn") : "other"}"
+        style="${boxStyle(b)}"><span>${i + 1}${b.label ? " " + esc(b.label) : ""}</span></div>`).join("");
     const ctx = d.eye_width || d.context_path ? `<div style="display:flex;gap:8px;align-items:center;font-size:12px;color:var(--quiet);margin-bottom:4px">
         Zoom <input id="zoom" type="range" min="1" max="8" step="0.25" value="${state.zoom}"> <span id="zoomVal">${state.zoom.toFixed(2)}×</span>
-        <span>(+/− keys, or pinch over the image)</span></div><div id="ctxview"><div id="ctxwrap"><img src="/media/context/${d.run_id}/${d.image_id}" alt="context">
+        <span>(+/− keys, or pinch over the image)</span>
+        <button id="drawBtn" style="margin-left:auto" title="draw a box the detector missed (R)">Draw box</button></div><div id="ctxview"><div id="ctxwrap"><img src="/media/context/${d.run_id}/${d.image_id}" alt="context">
         ${W ? `<div class="box" style="${boxStyle(d)}"></div>${others}` : ""}</div></div>
         ${W ? "" : '<div style="color:var(--quiet)">image size unknown: run curate backfill to draw boxes</div>'}` : "<p>No context image.</p>";
     const genusP = {}; d.probs.filter(p => p.rank === "genus").forEach(p => genusP[p.genus] = +p.prob);
@@ -318,19 +339,29 @@
         ${(h.tags || []).map(t => `<span class="tagchip">${esc(t)}</span>`).join("")}${h.notes ? `<div style="color:var(--quiet)">${esc(h.notes)}</div>` : ""}</td>
         <td>${esc(h.reviewer)}</td><td>${(h.reviewed_at || "").slice(0, 16).replace("T", " ")}</td></tr>`).join("")
         : '<tr><td colspan="3" style="color:var(--quiet)">not reviewed</td></tr>';
-    const same = d.same_image.map(o => `<tr><td>#${o.run_id}</td><td>${o.pred_label || "–"}</td><td>${(+o.det_conf).toFixed(2)}</td>
-        <td>${o.decision || ""}</td></tr>`).join("") || '<tr><td colspan="4" style="color:var(--quiet)">none</td></tr>';
+    const status = b => b.decision ? `${b.decision}${b.label ? " → " + esc(b.label) : ""}${b.via_run ? ` <span style="color:var(--quiet)">(run #${b.via_run})</span>` : ""}`
+        : b.anns.length ? `annotated ${esc(b.anns[0].label)} <span style="color:var(--quiet)">(${esc(b.anns[0].source.replace("manual_", ""))})</span>`
+        : '<b style="color:var(--warn)">unlabeled</b>';
+    const same = d.boxes.map((b, i) => `<tr${b.current ? ' style="background:var(--pick)"' : ""}><td>${i + 1}${b.current ? " ◀" : ""}</td>
+        <td>${b.dets.map(x => `#${x.run_id} ${esc(x.pred_label || "–")} ${(+x.det_conf).toFixed(2)}`).join("<br>") || '<span style="color:var(--quiet)">drawn / annotated only</span>'}</td>
+        <td>${status(b)}</td>
+        <td>${b.anns.filter(a => a.source === "manual_labeler").map(a => `<button class="delAnn" data-ann="${a.ann_id}" title="delete this drawn box">✕</button>`).join("")}</td></tr>`).join("")
+        || '<tr><td colspan="4" style="color:var(--quiet)">none</td></tr>';
     $("detail").innerHTML = `<div style="display:flex;justify-content:space-between"><b>#${d.det_id} · ${d.pred_label || "(no label)"}</b>
         <button id="closeDetail">Close</button></div>
       <div style="color:var(--quiet);margin:2px 0 8px">${d.imagename}<br>${d.year || ""} ${d.region || ""} · run #${d.run_id} ${d.model_name || ""} · detector ${(+d.det_conf).toFixed(3)}</div>
       ${ctx}
       <div style="margin-top:6px;font-size:12px">${d.image_status && d.image_status.complete
         ? `<b style="color:var(--ok)">▣ Image complete</b> (${esc(d.image_status.stereo_side)} eye, ${esc(d.image_status.completed_by || "")})`
-        : `Image not complete · ${d.image_unlabeled} box(es) here still unlabeled in this run · <b>I</b> marks it complete`}</div>
+        : d.image_unlabeled === 0 ? `<b class="allok">☑ All ${d.boxes.length} box(es) on this image are labeled</b> · <b>I</b> marks it complete`
+        : `${d.image_unlabeled} of ${d.boxes.length} box(es) on this image still unlabeled (orange) · <b>I</b> marks it complete once none are`}</div>
+      <div id="pickerSlot"></div>
       ${noteBox}
       <h3>Classifier probabilities</h3><table>${probs || '<tr><td style="color:var(--quiet)">none stored</td></tr>'}</table>
       <h3>Review history</h3><table>${hist}</table>
-      <h3>Other detections on this image</h3><table><tr><th>run</th><th>label</th><th>score</th><th>review</th></tr>${same}</table>`;
+      <h3>Boxes on this image (${esc(d.system || "")}, ${esc(d.stereo_side || "")} eye)</h3>
+      <div style="color:var(--quiet);font-size:12px">Each row is one physical box: detections from every run that overlap it, and any annotation on it.</div>
+      <table><tr><th>#</th><th>detected by run</th><th>status</th><th></th></tr>${same}</table>`;
     $("detail").classList.add("open");
     $("closeDetail").addEventListener("click", closeDetail);
     const bindChips = () => $("chips").querySelectorAll("button").forEach(b => b.addEventListener("click", () => {
@@ -348,12 +379,65 @@
         const it = state.items.find(x => x.det_id === d.det_id); if (it) { it.notes = $("noteText").value; it.tags = [...d.tagSet]; }
         toast("Note saved"); loadTags(); render(); } catch (e) { toast(e.message, true); }
     });
+    if ($("drawBtn")) $("drawBtn").addEventListener("click", startDraw);
+    $("detail").querySelectorAll(".delAnn").forEach(b => b.addEventListener("click", async () => {
+      try { await api(`/api/annotations/${b.dataset.ann}`, { method: "DELETE" }); toast("Drawn box deleted");
+            refreshProgress(); openDetail(); } catch (e) { toast(e.message, true); } }));
     if ($("zoom")) {
       $("zoom").addEventListener("input", e => setZoom(+e.target.value));
       $("ctxview").addEventListener("wheel", e => { if (!e.ctrlKey) return; e.preventDefault();
         setZoom(state.zoom * Math.exp(-e.deltaY / 200)); }, { passive: false });
       setZoom(state.zoom);
     }
+  }
+
+  // ---- drawing a missed box on the context image (eye pixel coordinates) ----
+  async function startDraw() {
+    const it = state.items[state.focus]; if (!it) return;
+    if (!$("reviewer").value.trim()) { toast("Enter a reviewer name first", true); return; }
+    if (!$("detail").classList.contains("open") || !state.detail || state.detail.det_id !== it.det_id) await openDetail();
+    const d = state.detail, wrap = $("ctxwrap");
+    if (!wrap || !d.eye_width) { toast("No image size for this run: run curate backfill", true); return; }
+    wrap.classList.add("drawing"); toast("Drag a box over the missed animal (Esc cancels)");
+    let start = null, el = null;
+    const pos = e => { const r = wrap.getBoundingClientRect();
+      return { x: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), y: Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)) }; };
+    const down = e => { e.preventDefault(); start = pos(e); el = document.createElement("div"); el.className = "box draft"; wrap.appendChild(el); };
+    const move = e => { if (!start) return; const p = pos(e);
+      Object.assign(el.style, { left: 100 * Math.min(start.x, p.x) + "%", top: 100 * Math.min(start.y, p.y) + "%",
+                                width: 100 * Math.abs(p.x - start.x) + "%", height: 100 * Math.abs(p.y - start.y) + "%" }); };
+    const up = e => { if (!start) return; const p = pos(e); finish();
+      const box = { x1: Math.min(start.x, p.x) * d.eye_width, x2: Math.max(start.x, p.x) * d.eye_width,
+                    y1: Math.min(start.y, p.y) * d.eye_height, y2: Math.max(start.y, p.y) * d.eye_height };
+      if (box.x2 - box.x1 < 3 || box.y2 - box.y1 < 3) { el.remove(); toast("Too small: drag a box", true); return; }
+      showPicker(box, el); };
+    const finish = () => { wrap.classList.remove("drawing"); wrap.removeEventListener("mousedown", down);
+      window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up); };
+    state.cancelDrawing = () => { finish(); if (el) el.remove(); };
+    wrap.addEventListener("mousedown", down); window.addEventListener("mousemove", move); window.addEventListener("mouseup", up);
+  }
+  function showPicker(box, el) {
+    const d = state.detail;
+    const labels = state.meta.taxa.filter(t => t.system === d.system).map(t => t.label).slice(0, 9);
+    state.draft = { box, el, labels };
+    $("pickerSlot").innerHTML = `<div id="picker"><b>Label the drawn box:</b><br>
+      ${labels.map((l, i) => `<button data-l="${esc(l)}">${i + 1} ${esc(l)}</button>`).join("")}
+      <button id="pickCancel">Esc cancel</button></div>`;
+    $("picker").querySelectorAll("button[data-l]").forEach(b => b.addEventListener("click", () => saveDraw(b.dataset.l)));
+    $("pickCancel").addEventListener("click", cancelDraw);
+  }
+  function cancelDraw() {
+    if (state.draft && state.draft.el) state.draft.el.remove();
+    if (state.cancelDrawing) state.cancelDrawing();
+    state.draft = null; if ($("pickerSlot")) $("pickerSlot").innerHTML = "";
+  }
+  async function saveDraw(label) {
+    const d = state.detail, box = state.draft.box;
+    try {
+      await api(`/api/images/${d.image_id}/annotations`, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ run_id: d.run_id, label, reviewer: $("reviewer").value.trim(), ...box }) });
+      state.draft = null; toast(`Drawn box saved: ${label}`); refreshProgress(); openDetail();
+    } catch (e) { toast(e.message, true); }
   }
 
   async function undo() {
