@@ -76,6 +76,21 @@
   .noteflag { color:var(--warn); }
   textarea { background:var(--field); color:var(--ink); font:inherit; width:100%; min-height:54px; border:1px solid var(--line); border-radius:6px; padding:4px 6px; }
   input[type=range] { padding:0; width:110px; }
+  #selbar { display:none; padding:6px 16px; gap:8px; align-items:center; flex-wrap:wrap; font-size:13px;
+            background:var(--pick); border-bottom:1px solid var(--acc); }
+  #selbar.on { display:flex; }
+  #selbar b { font-size:14px; }
+  #selbar button.ok { background:var(--ok); color:#fff; border-color:var(--ok); }
+  #selbar button.bad { background:var(--bad); color:#fff; border-color:var(--bad); }
+  #selbar button.warn { background:var(--warn); color:#fff; border-color:var(--warn); }
+  #selbar .last { margin-left:auto; color:var(--quiet); }
+  .card { position:relative; }
+  .card .tick { position:absolute; top:5px; left:5px; width:22px; height:22px; border-radius:5px; z-index:2;
+                border:2px solid #fff; background:rgba(0,0,0,.35); color:#fff; font-size:14px; line-height:18px;
+                text-align:center; opacity:.55; }
+  .card:hover .tick { opacity:1; }
+  .card.sel .tick { background:var(--acc); border-color:var(--acc); opacity:1; }
+  .card.sel { box-shadow:0 0 0 2px var(--acc); }
   #toast { position:fixed; bottom:16px; left:50%; transform:translateX(-50%); background:#222; color:#fff;
            padding:8px 14px; border-radius:8px; display:none; z-index:20; }
 </style>
@@ -107,7 +122,16 @@
   <b>H</b> reject as hermit crab · <b>S</b>/<b>K</b>/<b>D</b> reject as live / clapper / dead scallop · <b>Z</b> undo · <b>I</b> image complete · <b>R</b> draw a missed box · <b>B</b> reject as brittle star ·
   with predation on, <b>S/K/D</b> record the prey instead · <b>P</b> tag predation · <b>N</b> note · <b>+/−</b> zoom context ·
   <b>1–9</b> relabel (<span id="labelKeys"></span>) · <b>Space</b> select · <b>A</b> select all ·
-  <b>Enter</b> details · <b>Esc</b> close. With cards selected, a key applies to all of them.</div>
+  <b>Enter</b> details · <b>Esc</b> close. With cards selected, a key applies to all of them.
+  Select with the ☐ box, <b>⌘/Ctrl-click</b>, or <b>Shift-click</b> for a range.</div>
+<div id="selbar"><b id="selCount"></b>
+  <button class="ok" id="bulkConfirm" title="C">✓ Confirm selected</button>
+  <button class="bad" id="bulkReject" title="X">✗ Reject selected</button>
+  <button class="warn" id="bulkUncertain" title="U">? Uncertain</button>
+  <button id="bulkAll" title="A">Select all loaded</button>
+  <button id="bulkInvert">Invert</button>
+  <button id="bulkClear" title="Esc">Clear</button>
+  <span class="last" id="selLast"></span></div>
 <main>
   <section id="grid"></section>
   <aside id="detail"></aside>
@@ -117,7 +141,7 @@
 (() => {
   const $ = id => document.getElementById(id);
   const state = { meta: null, items: [], total: 0, focus: 0, selected: new Set(), relabelKeys: [],
-                  tags: [], detail: null, zoom: 1, undo: [] };
+                  tags: [], detail: null, zoom: 1, undo: [], anchor: null };
   const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const store = {
     get(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } },
@@ -169,6 +193,14 @@
     await loadTags();
     $("load").addEventListener("click", () => load(false));
     document.addEventListener("keydown", onKey);
+    $("bulkConfirm").addEventListener("click", () => bulk("confirmed"));
+    $("bulkReject").addEventListener("click", () => bulk("rejected"));
+    $("bulkUncertain").addEventListener("click", () => bulk("uncertain"));
+    $("bulkAll").addEventListener("click", () => { state.items.forEach(it => state.selected.add(it.det_id)); render(); });
+    $("bulkInvert").addEventListener("click", () => {
+      state.items.forEach(it => state.selected.has(it.det_id) ? state.selected.delete(it.det_id) : state.selected.add(it.det_id));
+      render(); });
+    $("bulkClear").addEventListener("click", () => { state.selected.clear(); render(); });
     load(false);
   }
 
@@ -219,7 +251,7 @@
     try {
       const res = await api(query(append ? state.items.length : 0));
       state.items = append ? state.items.concat(res.items) : res.items;
-      state.total = res.total; if (!append) { state.focus = 0; state.selected.clear(); closeDetail(); }
+      state.total = res.total; if (!append) { state.focus = 0; state.anchor = null; state.selected.clear(); closeDetail(); }
       render(); if (!append) refreshProgress();
     } catch (e) { toast(e.message, true); }
   }
@@ -233,6 +265,7 @@
       (it.notes ? `<span class="noteflag" title="${esc(it.notes)}"> ✎ note</span>` : "");
     const other = it.other_label !== undefined ? `<div class="other">other run: ${it.other_label || "–"}</div>` : "";
     return `<div class="card${i === state.focus ? " focus" : ""}${state.selected.has(it.det_id) ? " sel" : ""}" data-i="${i}">
+      <div class="tick" title="select (Shift-click for a range)">${state.selected.has(it.det_id) ? "✓" : ""}</div>
       <img loading="lazy" src="/media/crop/${it.det_id}" alt="crop ${it.det_id}">
       <div class="meta"><span class="lab">${lab || "(no label)"}</span><span class="conf">${it.cls_margin != null ? `<span title="classifier margin between its top two choices (0 = coin flip)">Δ${(+it.cls_margin).toFixed(2)}</span> · ` : ""}${(+it.det_conf).toFixed(2)}</span>
       ${other}<div style="color:var(--quiet)">${it.year || ""} ${it.region || ""} · #${it.det_id}${it.image_complete ? ' · <span title="image complete" class="allok">▣</span>'
@@ -243,13 +276,37 @@
     g.innerHTML = state.items.map(card).join("") +
       (state.items.length < state.total ? '<button id="more">Load more</button>' : "");
     g.querySelectorAll(".card").forEach(c => {
-      c.addEventListener("click", () => { state.focus = +c.dataset.i; render(); openDetail(); });
+      c.addEventListener("click", e => {
+        const i = +c.dataset.i;
+        if (e.shiftKey) { selectRange(state.anchor ?? state.focus, i); state.focus = i; render(); return; }
+        if (e.metaKey || e.ctrlKey || e.target.classList.contains("tick")) { toggleSel(i); state.focus = i; render(); return; }
+        state.focus = i; state.anchor = i; render(); openDetail(); });
     });
     const m = $("more"); if (m) m.addEventListener("click", () => load(true));
     $("status").textContent = `${state.items.length} of ${state.total} shown · ${state.selected.size} selected`;
+    renderSelbar();
     const f = g.querySelector(".card.focus"); if (f) f.scrollIntoView({ block: "nearest" });
   }
 
+  function toggleSel(i) {
+    const id = state.items[i].det_id;
+    state.selected.has(id) ? state.selected.delete(id) : state.selected.add(id); state.anchor = i;
+  }
+  function selectRange(a, b) {
+    const [lo, hi] = a < b ? [a, b] : [b, a];
+    for (let j = lo; j <= hi; j++) state.selected.add(state.items[j].det_id);
+  }
+  function renderSelbar() {
+    const n = state.selected.size;
+    $("selbar").classList.toggle("on", n > 0 || !!state.lastBulk);
+    $("selCount").textContent = n ? `${n} selected` : "none selected";
+    ["bulkConfirm", "bulkReject", "bulkUncertain", "bulkClear", "bulkInvert"].forEach(b => $(b).disabled = !n && b !== "bulkInvert");
+    $("selLast").textContent = state.lastBulk || "";
+  }
+  function bulk(decision) {
+    if (!state.selected.size) return;
+    decide(decision);
+  }
   function targets() {
     if (state.selected.size) return [...state.selected];
     const it = state.items[state.focus]; return it ? [it.det_id] : [];
@@ -276,7 +333,12 @@
                                                                     it.tags = tags; it.notes = note.notes; } });
       if (tags.length) loadTags();
       refreshProgress();
-      state.selected.clear();
+      const counts = {};
+      before.forEach(b => { const k = b.decision || "unreviewed"; counts[k] = (counts[k] || 0) + 1; });
+      const changed = Object.entries(counts).filter(([k]) => k !== decision).map(([k, n]) => `${n} were ${k}`);
+      if (ids.length > 1) state.lastBulk = `Applied ${decision}${corrected_label ? " → " + corrected_label : ""} to ${ids.length} boxes` +
+        (changed.length ? ` (${changed.join(", ")})` : "") + " · Z to undo";
+      state.selected.clear(); state.anchor = null;
       toast(`${decision}${corrected_label ? " → " + corrected_label : ""}: ${ids.length}`);
       if (state.focus < state.items.length - 1) state.focus += ids.length > 1 ? 0 : 1;
       render(); if ($("detail").classList.contains("open")) openDetail();
@@ -300,8 +362,8 @@
     else if (k === "arrowleft") { e.preventDefault(); move(-1); }
     else if (k === "arrowdown") { e.preventDefault(); move(cols); }
     else if (k === "arrowup") { e.preventDefault(); move(-cols); }
-    else if (k === " ") { e.preventDefault(); const id = state.items[state.focus].det_id;
-      state.selected.has(id) ? state.selected.delete(id) : state.selected.add(id); render(); }
+    else if (k === " ") { e.preventDefault();
+      if (e.shiftKey && state.anchor != null) selectRange(state.anchor, state.focus); else toggleSel(state.focus); render(); }
     else if (k === "a") { state.items.forEach(it => state.selected.add(it.det_id)); render(); }
     else if (k === "c") decide("confirmed");
     else if (k === "x") decide("rejected");
@@ -470,6 +532,7 @@
                                                      tags: b.tags, notes: b.notes }));
       state.focus = last.focus; render(); refreshProgress();
       if ($("detail").classList.contains("open")) openDetail();
+      state.lastBulk = last.reviews.length > 1 ? `Undid ${last.reviews.length} decisions` : state.lastBulk;
       toast(`Undone: ${last.reviews.length} decision${last.reviews.length > 1 ? "s" : ""}`);
     } catch (e) { toast(e.message, true); }
   }
