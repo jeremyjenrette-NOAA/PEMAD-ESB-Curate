@@ -26,6 +26,7 @@ REVIEW_SOURCES = ("review_confirmed", "review_relabeled")
 TAGS = ("predation", "scallop", "scallop_live", "scallop_clapper", "scallop_dead", "prey_scallop_live", "prey_scallop_clapper",
         "prey_scallop_dead", "hermit_crab", "brittle_star", "other_taxon", "interesting", "poor_image", "partial", "check_later")
 SORTS = {"score_desc": "q.det_conf DESC", "score_asc": "q.det_conf ASC",
+         "uncertain": "u.cls_margin ASC NULLS LAST, q.det_conf DESC",
          "image": "q.imagename, q.x1", "random": "random()"}
 
 app = FastAPI(title="Curate labeler")
@@ -74,14 +75,20 @@ def index():
 def meta():
     runs = _rows("""SELECT r.run_id, m.name AS model_name, m.system, r.created_at, r.detection_count,
                            r.image_count, r.probs_complete, r.run_card_uri,
-                           count(lr.det_id) AS reviewed
+                           count(lr.det_id) AS reviewed, p.name AS plan_name, p.purpose
                     FROM runs r LEFT JOIN models m USING (model_id)
-                    LEFT JOIN detections d USING (run_id)
+                    LEFT JOIN run_plans p ON p.run_id = r.run_id
+                    LEFT JOIN detections d ON d.run_id = r.run_id
                     LEFT JOIN latest_reviews lr ON lr.det_id = d.det_id
-                    GROUP BY r.run_id, m.name, m.system ORDER BY r.run_id""")
+                    GROUP BY r.run_id, m.name, m.system, p.name, p.purpose ORDER BY r.run_id""")
     taxa = _rows("SELECT taxon_id, system, rank, label, genus, species, common_name, report_level "
                  "FROM taxa ORDER BY system, genus, rank, label")
-    return {"runs": runs, "taxa": taxa}
+    # years and regions that have detections, for the queue filters
+    places = _rows("""SELECT DISTINCT i.year, i.region FROM images i
+                      WHERE EXISTS (SELECT 1 FROM detections d WHERE d.image_id = i.image_id)""")
+    years = sorted({r["year"] for r in places if r["year"] is not None})
+    regions = sorted({r["region"] for r in places if r["region"]})
+    return {"runs": runs, "taxa": taxa, "years": years, "regions": regions}
 
 
 def _filters(run_id, compare_run_id, system, label, status, decision, tag, min_score, max_score, year, region,
@@ -108,7 +115,9 @@ def _filters(run_id, compare_run_id, system, label, status, decision, tag, min_s
         where.append("lr.notes ILIKE %(note)s"); p["note"] = f"%{note.strip()}%"
     if year is not None:
         where.append("q.year = %(year)s"); p["year"] = year
-    if region:
+    if region == "none":   # images with no position on record yet
+        where.append("q.region IS NULL")
+    elif region:
         where.append("q.region = %(region)s"); p["region"] = region
     join, other_cols = "", ""
     if compare_run_id is not None:
@@ -165,6 +174,25 @@ KNOWN = """LEFT JOIN LATERAL (
 # this detection's own latest review: its notes and tags
 LATEST_NOTE = """LEFT JOIN LATERAL (SELECT rv.review_id, rv.notes, rv.tags FROM reviews rv WHERE rv.det_id = q.det_id
                     ORDER BY rv.reviewed_at DESC, rv.review_id DESC LIMIT 1) lr ON TRUE"""
+
+# How unsure the classifier is about a detection: the gap between its top two
+# genus probabilities, or, when the top genus has several species, between its
+# top two species (conditional on that genus), whichever is smaller. 0 = a
+# coin flip, 1 = certain. Runs stored before full probabilities
+# (probs_complete = FALSE) hold only the top genus and species; their runner-up
+# is taken as everything left over (1 - top), so their gap is a lower bound.
+UNC = """LEFT JOIN LATERAL (
+    SELECT greatest(0, least(g.m, coalesce(s.m, 1))) AS cls_margin
+    FROM (SELECT (array_agg(t.genus ORDER BY dp.prob DESC))[1] AS top_genus,
+                 max(dp.prob) - coalesce((array_agg(dp.prob ORDER BY dp.prob DESC))[2], 1 - max(dp.prob)) AS m
+          FROM detection_probs dp JOIN taxa t USING (taxon_id)
+          WHERE dp.det_id = q.det_id AND t.rank = 'genus') g
+    LEFT JOIN LATERAL (
+          SELECT max(dp.prob) - coalesce((array_agg(dp.prob ORDER BY dp.prob DESC))[2], 1 - max(dp.prob)) AS m
+          FROM detection_probs dp JOIN taxa t USING (taxon_id)
+          WHERE dp.det_id = q.det_id AND t.rank = 'species' AND t.genus = g.top_genus
+            AND (SELECT count(*) FROM taxa ts WHERE ts.rank = 'species' AND ts.genus = g.top_genus) > 1
+          HAVING count(*) > 0) s ON TRUE) u ON TRUE"""
 
 
 def _iou(a, b) -> float:
@@ -225,9 +253,10 @@ def detections(run_id: Optional[int] = None, compare_run_id: Optional[int] = Non
                                    min_score, max_score, year, region, note)
     p.update(limit=limit, offset=offset)
     total = _rows(f"SELECT count(*) AS n {base}", p)[0]["n"]
+    item_base = base.replace("FROM detection_queue q ", f"FROM detection_queue q {UNC} ", 1)
     items = _rows(f"SELECT q.*, k.known_decision, k.known_label, k.known_run_id, k.ann_label, k.ann_source, "
-                  f"lr.review_id AS latest_review_id, lr.notes, lr.tags, (ist.image_id IS NOT NULL) AS image_complete "
-                  f"{other_cols} {base} ORDER BY {SORTS.get(sort, SORTS['score_desc'])}, q.det_id "
+                  f"lr.review_id AS latest_review_id, lr.notes, lr.tags, (ist.image_id IS NOT NULL) AS image_complete, "
+                  f"u.cls_margin {other_cols} {item_base} ORDER BY {SORTS.get(sort, SORTS['score_desc'])}, q.det_id "
                   f"LIMIT %(limit)s OFFSET %(offset)s", p)
     keys = {(it["image_id"], it["system"], it["stereo_side"]) for it in items}
     if keys:

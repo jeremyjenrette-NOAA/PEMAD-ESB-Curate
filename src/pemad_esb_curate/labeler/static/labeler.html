@@ -5,7 +5,14 @@
 <title>Curate labeler</title>
 <style>
   :root { --bg:#f6f6f4; --card:#fff; --ink:#1d1d1b; --quiet:#6b6b66; --line:#dcdcd6;
-          --ok:#2e7d4f; --bad:#b3261e; --warn:#a15c00; --acc:#2f5bd3; --pick:#e8eefc; }
+          --ok:#2e7d4f; --bad:#b3261e; --warn:#a15c00; --acc:#2f5bd3; --pick:#e8eefc;
+          --field:#fff; --soft:#fbfbf9; --track:#e6e6e1; --chip:#eceae4; color-scheme:light; }
+  :root[data-theme=dark] { --bg:#16171a; --card:#202226; --ink:#e7e7e3; --quiet:#a2a39d; --line:#3a3c42;
+          --ok:#4fb87a; --bad:#ef6b62; --warn:#e3a043; --acc:#6f95f0; --pick:#26324f;
+          --field:#2a2c31; --soft:#1c1d21; --track:#34363c; --chip:#2e3036; }
+  :root[data-theme=dark] .tagchip.on, :root[data-theme=dark] button.primary { color:#0e1220; }
+  #theme { margin-left:4px; }
+  :root[data-theme=dark] { color-scheme:dark; }
   * { box-sizing:border-box; }
   html, body { height:100%; }
   body { margin:0; font:14px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif; background:var(--bg); color:var(--ink);
@@ -13,10 +20,10 @@
   header { z-index:5; background:var(--card); border-bottom:1px solid var(--line);
            padding:10px 16px; display:flex; flex-wrap:wrap; gap:10px 14px; align-items:end; }
   header label { display:flex; flex-direction:column; font-size:12px; color:var(--quiet); gap:2px; }
-  select, input, button { font:inherit; padding:4px 6px; border:1px solid var(--line); border-radius:6px; background:#fff; }
+  select, input, button { font:inherit; padding:4px 6px; border:1px solid var(--line); border-radius:6px; background:var(--field); color:var(--ink); }
   button { cursor:pointer; } button.primary { background:var(--acc); color:#fff; border-color:var(--acc); }
   #status { margin-left:auto; color:var(--quiet); }
-  #keys { padding:6px 16px; font-size:12px; color:var(--quiet); border-bottom:1px solid var(--line); background:#fbfbf9; }
+  #keys { padding:6px 16px; font-size:12px; color:var(--quiet); border-bottom:1px solid var(--line); background:var(--soft); }
   #keys b { color:var(--ink); }
   main { display:flex; flex:1; min-height:0; }
   #grid { flex:1; display:grid; grid-template-columns:repeat(auto-fill,minmax(170px,1fr)); gap:10px; padding:14px 16px;
@@ -57,17 +64,17 @@
   th { color:var(--quiet); font-weight:500; }
   h3 { font-size:13px; margin:14px 0 4px; }
   .bar { display:inline-block; height:8px; background:var(--acc); border-radius:2px; vertical-align:middle; }
-  #progress { padding:5px 16px; font-size:12px; color:var(--quiet); border-bottom:1px solid var(--line); background:#fff;
+  #progress { padding:5px 16px; font-size:12px; color:var(--quiet); border-bottom:1px solid var(--line); background:var(--card);
               display:flex; gap:14px; align-items:center; flex-wrap:wrap; }
-  #progress .track { width:220px; height:8px; background:#e6e6e1; border-radius:4px; overflow:hidden; display:flex; }
+  #progress .track { width:220px; height:8px; background:var(--track); border-radius:4px; overflow:hidden; display:flex; }
   #progress .track span { height:100%; }
   #progress b { color:var(--ink); }
   .tagchip { display:inline-block; margin:2px 3px 0 0; padding:0 6px; border-radius:9px; font-size:11px;
-             background:#eceae4; color:var(--ink); border:1px solid var(--line); }
+             background:var(--chip); color:var(--ink); border:1px solid var(--line); }
   .tagchip.on { background:var(--acc); color:#fff; border-color:var(--acc); }
   button.tagchip { cursor:pointer; padding:1px 8px; font-size:12px; }
   .noteflag { color:var(--warn); }
-  textarea { font:inherit; width:100%; min-height:54px; border:1px solid var(--line); border-radius:6px; padding:4px 6px; }
+  textarea { background:var(--field); color:var(--ink); font:inherit; width:100%; min-height:54px; border:1px solid var(--line); border-radius:6px; padding:4px 6px; }
   input[type=range] { padding:0; width:110px; }
   #toast { position:fixed; bottom:16px; left:50%; transform:translateX(-50%); background:#222; color:#fff;
            padding:8px 14px; border-radius:8px; display:none; z-index:20; }
@@ -83,13 +90,16 @@
       <option value="reviewed">reviewed</option><option value="all">all</option></select></label>
   <label>Decision <select id="decisionSel"><option value="">(any)</option><option>confirmed</option>
       <option>relabeled</option><option>rejected</option><option>uncertain</option></select></label>
+  <label>Year <select id="yearSel"><option value="">(any)</option></select></label>
+  <label>Region <select id="regionSel"><option value="">(any)</option></select></label>
   <label>Tag <select id="tagSel"><option value="">(any)</option></select></label>
   <label>Note contains <input id="noteQ" size="12" placeholder="e.g. sea robin"></label>
   <label>Score from <input id="minScore" type="number" min="0" max="1" step="0.05" value="0" style="width:70px"></label>
   <label>Sort <select id="sort"><option value="score_desc">score, high first</option>
-      <option value="score_asc">score, low first</option><option value="image">by image</option>
+      <option value="score_asc">score, low first</option><option value="uncertain">classifier least sure first</option><option value="image">by image</option>
       <option value="random">random</option></select></label>
   <button class="primary" id="load">Load</button>
+  <button id="theme" title="switch light / dark">◐</button>
   <span id="status"></span>
 </header>
 <div id="progress"></div>
@@ -115,7 +125,7 @@
   };
 
   function toast(msg, err) {
-    const t = $("toast"); t.textContent = msg; t.style.background = err ? "#b3261e" : "#222";
+    const t = $("toast"); t.textContent = msg; t.style.background = err ? "var(--bad)" : "#222";
     t.style.display = "block"; clearTimeout(t._h); t._h = setTimeout(() => t.style.display = "none", 2200);
   }
   async function api(path, opts) {
@@ -136,16 +146,26 @@
     $("labelKeys").textContent = state.relabelKeys.map((l, i) => `${i + 1} ${l}`).join(", ");
   }
 
+  function applyTheme(t) { document.documentElement.dataset.theme = t; }
+  const savedTheme = store.get("curate.theme");
+  applyTheme(savedTheme || (window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
+
   async function init() {
+    $("theme").addEventListener("click", () => {
+      const t = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+      applyTheme(t); store.set("curate.theme", t); });
     $("reviewer").value = store.get("curate.reviewer") || "";
     $("reviewer").addEventListener("change", e => { store.set("curate.reviewer", e.target.value.trim()); refreshProgress(); });
     state.meta = await api("/api/meta");
     const opts = state.meta.runs.map(r =>
-      `<option value="${r.run_id}">#${r.run_id} ${r.model_name || "?"} · ${r.system || "?"} · ${r.detection_count} det · ${r.reviewed} reviewed</option>`).join("");
+      `<option value="${r.run_id}" title="${esc(r.purpose || r.model_name || "")}">#${r.run_id} ${esc(r.plan_name || r.model_name || "?")} · ${r.system || "?"} · ${r.detection_count} det · ${r.reviewed} reviewed</option>`).join("");
     $("run").innerHTML = '<option value="">(any run)</option>' + opts; $("compare").innerHTML = '<option value="">(none)</option>' + opts;
     const last = store.get("curate.run"); if (last && state.meta.runs.some(r => String(r.run_id) === last)) $("run").value = last;
     $("run").addEventListener("change", () => { store.set("curate.run", $("run").value); fillLabels(); });
     fillLabels();
+    $("yearSel").innerHTML += (state.meta.years || []).map(y => `<option>${y}</option>`).join("");
+    $("regionSel").innerHTML += (state.meta.regions || []).map(r => `<option>${esc(r)}</option>`).join("") +
+      '<option value="none">(no region yet)</option>';
     await loadTags();
     $("load").addEventListener("click", () => load(false));
     document.addEventListener("keydown", onKey);
@@ -159,6 +179,8 @@
     if ($("label").value) p.set("label", $("label").value);
     if ($("decisionSel").value) p.set("decision", $("decisionSel").value);
     if ($("tagSel").value) p.set("tag", $("tagSel").value);
+    if ($("yearSel").value) p.set("year", $("yearSel").value);
+    if ($("regionSel").value) p.set("region", $("regionSel").value);
     if ($("noteQ").value.trim()) p.set("note", $("noteQ").value.trim());
     if (!$("run").value) p.delete("run_id");
     return "/api/detections?" + p;
@@ -212,7 +234,7 @@
     const other = it.other_label !== undefined ? `<div class="other">other run: ${it.other_label || "–"}</div>` : "";
     return `<div class="card${i === state.focus ? " focus" : ""}${state.selected.has(it.det_id) ? " sel" : ""}" data-i="${i}">
       <img loading="lazy" src="/media/crop/${it.det_id}" alt="crop ${it.det_id}">
-      <div class="meta"><span class="lab">${lab || "(no label)"}</span><span class="conf">${(+it.det_conf).toFixed(2)}</span>
+      <div class="meta"><span class="lab">${lab || "(no label)"}</span><span class="conf">${it.cls_margin != null ? `<span title="classifier margin between its top two choices (0 = coin flip)">Δ${(+it.cls_margin).toFixed(2)}</span> · ` : ""}${(+it.det_conf).toFixed(2)}</span>
       ${other}<div style="color:var(--quiet)">${it.year || ""} ${it.region || ""} · #${it.det_id}${it.image_complete ? ' · <span title="image complete" class="allok">▣</span>'
         : it.image_unlabeled === 0 ? ' · <span title="every box on this image is labeled: press I to mark it complete" class="allok">☑</span>' : ""}</div>${badge}<div>${tagHtml}</div></div></div>`;
   }
