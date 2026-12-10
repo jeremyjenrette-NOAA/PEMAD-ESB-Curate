@@ -92,7 +92,7 @@ def meta():
 
 
 def _filters(run_id, compare_run_id, system, label, status, decision, tag, min_score, max_score, year, region,
-             note=None):
+             note=None, image=None):
     where = ["q.det_conf BETWEEN %(min_score)s AND %(max_score)s"]
     p = {"min_score": min_score, "max_score": max_score}
     if run_id is not None:
@@ -113,6 +113,8 @@ def _filters(run_id, compare_run_id, system, label, status, decision, tag, min_s
         where.append("%(tag)s = ANY(lr.tags)"); p["tag"] = tag
     if note:   # words in this box's latest note
         where.append("lr.notes ILIKE %(note)s"); p["note"] = f"%{note.strip()}%"
+    if image and image.strip():   # any part of the image name
+        where.append("q.imagename ILIKE %(image)s"); p["image"] = f"%{image.strip()}%"
     if year is not None:
         where.append("q.year = %(year)s"); p["year"] = year
     if region == "none":   # images with no position on record yet
@@ -247,10 +249,10 @@ def detections(run_id: Optional[int] = None, compare_run_id: Optional[int] = Non
                decision: Optional[str] = Query(None, pattern="^(confirmed|rejected|relabeled|uncertain)$"),
                tag: Optional[str] = None, note: Optional[str] = None,
                min_score: float = 0.0, max_score: float = 1.0,
-               year: Optional[int] = None, region: Optional[str] = None,
+               year: Optional[int] = None, region: Optional[str] = None, image: Optional[str] = None,
                sort: str = "score_desc", limit: int = Query(120, le=1000), offset: int = 0):
     base, p, other_cols = _filters(run_id, compare_run_id, system, label, status, decision, tag,
-                                   min_score, max_score, year, region, note)
+                                   min_score, max_score, year, region, note, image)
     p.update(limit=limit, offset=offset)
     total = _rows(f"SELECT count(*) AS n {base}", p)[0]["n"]
     item_base = base.replace("FROM detection_queue q ", f"FROM detection_queue q {UNC} ", 1)
@@ -275,10 +277,11 @@ def detections(run_id: Optional[int] = None, compare_run_id: Optional[int] = Non
 def progress(run_id: Optional[int] = None, compare_run_id: Optional[int] = None,
              system: Optional[str] = None, label: Optional[str] = None,
              min_score: float = 0.0, max_score: float = 1.0,
-             year: Optional[int] = None, region: Optional[str] = None, reviewer: Optional[str] = None):
+             year: Optional[int] = None, region: Optional[str] = None, reviewer: Optional[str] = None,
+             image: Optional[str] = None):
     """How far the current queue (ignoring the status, decision and tag filters) is labeled."""
     base, p, _ = _filters(run_id, compare_run_id, system, label, "all", None, None,
-                          min_score, max_score, year, region)
+                          min_score, max_score, year, region, image=image)
     row = _rows(f"""WITH b AS MATERIALIZED (
                         SELECT q.image_id, k.known_decision, (k.ann_label IS NOT NULL) AS annotated, lr.tags,
                                (ist.image_id IS NOT NULL) AS image_complete {base})
@@ -303,6 +306,15 @@ def progress(run_id: Optional[int] = None, compare_run_id: Optional[int] = None,
                     FROM reviews WHERE reviewer = %(w)s""", {"w": who})[0] if who else {}
     row["mine"] = mine
     return row
+
+
+@app.get("/api/images/suggest")
+def suggest_images(q: str = Query(..., min_length=3), run_id: Optional[int] = None, limit: int = Query(20, le=50)):
+    """Image names containing q that have detections (in the run, if given), for the search box."""
+    return _rows("""SELECT i.imagename, count(*) AS n FROM detections d JOIN images i USING (image_id)
+                    WHERE i.imagename ILIKE %(q)s AND (%(r)s::int IS NULL OR d.run_id = %(r)s)
+                    GROUP BY i.imagename ORDER BY i.imagename LIMIT %(l)s""",
+                 {"q": f"%{q.strip()}%", "r": run_id, "l": limit})
 
 
 @app.get("/api/detections/{det_id}")

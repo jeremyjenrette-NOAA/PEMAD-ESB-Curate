@@ -108,6 +108,8 @@
   <label>Year <select id="yearSel"><option value="">(any)</option></select></label>
   <label>Region <select id="regionSel"><option value="">(any)</option></select></label>
   <label>Tag <select id="tagSel"><option value="">(any)</option></select></label>
+  <label title="any part of the image name; Enter loads">Image <input id="imageQ" size="16" list="imageList" placeholder="e.g. 20230612.1432" autocomplete="off"></label>
+  <datalist id="imageList"></datalist>
   <label>Note contains <input id="noteQ" size="12" placeholder="e.g. sea robin"></label>
   <label>Score from <input id="minScore" type="number" min="0" max="1" step="0.05" value="0" style="width:70px"></label>
   <label>Sort <select id="sort"><option value="score_desc">score, high first</option>
@@ -210,6 +212,17 @@
       state.items.forEach(it => state.selected.has(it.det_id) ? state.selected.delete(it.det_id) : state.selected.add(it.det_id));
       render(); });
     $("bulkClear").addEventListener("click", () => { state.selected.clear(); render(); });
+    // image search: suggestions after 3 characters, Enter (or picking one) loads
+    let sugTimer = null;
+    $("imageQ").addEventListener("input", e => { clearTimeout(sugTimer); const v = e.target.value.trim();
+      if (state.imageNames && state.imageNames.has(v)) { load(false); return; }   // picked from the list
+      if (v.length < 3) { $("imageList").innerHTML = ""; return; }
+      sugTimer = setTimeout(async () => { try {
+        const p = new URLSearchParams({ q: v }); if ($("run").value) p.set("run_id", $("run").value);
+        const rows = await api("/api/images/suggest?" + p); state.imageNames = new Set(rows.map(r => r.imagename));
+        $("imageList").innerHTML = rows.map(r => `<option value="${esc(r.imagename)}">${r.n} detection(s)</option>`).join("");
+      } catch (err) { /* older server */ } }, 250); });
+    $("imageQ").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); load(false); } });
     load(false);
   }
 
@@ -223,6 +236,7 @@
     if ($("yearSel").value) p.set("year", $("yearSel").value);
     if ($("regionSel").value) p.set("region", $("regionSel").value);
     if ($("noteQ").value.trim()) p.set("note", $("noteQ").value.trim());
+    if ($("imageQ").value.trim()) p.set("image", $("imageQ").value.trim());
     if (!$("run").value) p.delete("run_id");
     return "/api/detections?" + p;
   }
