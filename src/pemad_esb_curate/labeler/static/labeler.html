@@ -121,13 +121,14 @@
 <div id="keys">Keys: <b>←→↑↓</b> move · <b>C</b> confirm · <b>X</b> reject · <b>U</b> uncertain ·
   <b>H</b> reject as hermit crab · <b>S</b>/<b>K</b>/<b>D</b> reject as live / clapper / dead scallop · <b>Z</b> undo · <b>I</b> image complete · <b>R</b> draw a missed box · <b>B</b> reject as brittle star ·
   with predation on, <b>S/K/D</b> record the prey instead · <b>P</b> tag predation · <b>N</b> note · <b>+/−</b> zoom context ·
-  <b>1–9</b> relabel (<span id="labelKeys"></span>) · <b>Space</b> select · <b>A</b> select all ·
+  <b>1–9</b> relabel (<span id="labelKeys"></span>)<span id="classKeyHelp"></span> · <b>Space</b> select · <b>A</b> select all ·
   <b>Enter</b> details · <b>Esc</b> close. With cards selected, a key applies to all of them.
   Select with the ☐ box, <b>⌘/Ctrl-click</b>, or <b>Shift-click</b> for a range.</div>
 <div id="selbar"><b id="selCount"></b>
   <button class="ok" id="bulkConfirm" title="C">✓ Confirm selected</button>
   <button class="bad" id="bulkReject" title="X">✗ Reject selected</button>
   <button class="warn" id="bulkUncertain" title="U">? Uncertain</button>
+  <button id="bulkClass" title="0" style="display:none"></button>
   <button id="bulkAll" title="A">Select all loaded</button>
   <button id="bulkInvert">Invert</button>
   <button id="bulkClear" title="Esc">Clear</button>
@@ -161,13 +162,20 @@
 
   function fillLabels() {
     const run = currentRun(); const sys = run ? run.system : null;
-    const taxa = state.meta.taxa.filter(t => !sys || t.system === sys);
+    const all = state.meta.taxa.filter(t => !sys || t.system === sys);
+    const taxa = all.filter(t => t.rank !== "class");   // a class is never predicted: only a relabel target
     const sel = $("label"), keep = sel.value;
     sel.innerHTML = '<option value="">(any)</option>' +
       taxa.map(t => `<option value="${t.label}">${t.label}${t.rank === "genus" ? " (genus)" : ""}</option>`).join("");
     sel.value = taxa.some(t => t.label === keep) ? keep : "";
     state.relabelKeys = taxa.map(t => t.label).slice(0, 9);
     $("labelKeys").textContent = state.relabelKeys.map((l, i) => `${i + 1} ${l}`).join(", ");
+    // the system's top level (Asteroidea for stars) on key 0: "confirmed a star, genus unknown"
+    const cls = sys ? all.find(t => t.rank === "class") : null;
+    state.classKey = cls ? cls.label : null;
+    $("classKeyHelp").innerHTML = cls ? ` · <b>0</b> relabel ${esc(cls.label)} (${esc(cls.common_name || "genus unknown")})` : "";
+    $("bulkClass").style.display = cls ? "" : "none";
+    $("bulkClass").textContent = cls ? `→ ${cls.label} selected` : "";
   }
 
   function applyTheme(t) { document.documentElement.dataset.theme = t; }
@@ -196,6 +204,7 @@
     $("bulkConfirm").addEventListener("click", () => bulk("confirmed"));
     $("bulkReject").addEventListener("click", () => bulk("rejected"));
     $("bulkUncertain").addEventListener("click", () => bulk("uncertain"));
+    $("bulkClass").addEventListener("click", () => { if (state.selected.size && state.classKey) decide("relabeled", state.classKey); });
     $("bulkAll").addEventListener("click", () => { state.items.forEach(it => state.selected.add(it.det_id)); render(); });
     $("bulkInvert").addEventListener("click", () => {
       state.items.forEach(it => state.selected.has(it.det_id) ? state.selected.delete(it.det_id) : state.selected.add(it.det_id));
@@ -300,7 +309,7 @@
     const n = state.selected.size;
     $("selbar").classList.toggle("on", n > 0 || !!state.lastBulk);
     $("selCount").textContent = n ? `${n} selected` : "none selected";
-    ["bulkConfirm", "bulkReject", "bulkUncertain", "bulkClear", "bulkInvert"].forEach(b => $(b).disabled = !n && b !== "bulkInvert");
+    ["bulkConfirm", "bulkReject", "bulkUncertain", "bulkClass", "bulkClear", "bulkInvert"].forEach(b => $(b).disabled = !n && b !== "bulkInvert");
     $("selLast").textContent = state.lastBulk || "";
   }
   function bulk(decision) {
@@ -347,13 +356,17 @@
 
   function onKey(e) {
     if (e.target.tagName === "TEXTAREA" && e.key === "Escape") { e.target.blur(); return; }
-    if (["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName)) return;
+    const onConf = e.target.id === "drawConf";   // label keys still work after touching the slider
+    if (["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName) && !onConf) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (state.draft) {
+      const pick = state.draft.labels.find(l => l.key === e.key);
       if (e.key === "Escape") { e.preventDefault(); cancelDraw(); }
-      else if (/^[1-9]$/.test(e.key) && state.draft.labels[+e.key - 1]) { e.preventDefault(); saveDraw(state.draft.labels[+e.key - 1]); }
+      else if (pick) { e.preventDefault(); saveDraw(pick.label); }
+      else if (e.key === "[" || e.key === "]") { e.preventDefault(); setDrawConf(drawConf() + (e.key === "]" ? 0.1 : -0.1)); }
       return;
     }
+    if (onConf) return;
     const cols = Math.max(1, Math.round($("grid").clientWidth / 180));
     const k = e.key.toLowerCase(); const n = state.items.length; if (!n) return;
     const move = d => { state.focus = Math.min(n - 1, Math.max(0, state.focus + d)); render();
@@ -384,6 +397,7 @@
     else if (k === "+" || k === "=") setZoom(state.zoom * 1.5);
     else if (k === "-" || k === "_") setZoom(state.zoom / 1.5);
     else if (/^[1-9]$/.test(k) && state.relabelKeys[+k - 1]) decide("relabeled", state.relabelKeys[+k - 1]);
+    else if (k === "0" && state.classKey) decide("relabeled", state.classKey);
     else if (k === "enter") openDetail();
     else if (k === "escape") { state.selected.clear(); closeDetail(); render(); }
   }
@@ -424,7 +438,7 @@
         <td>${esc(h.reviewer)}</td><td>${(h.reviewed_at || "").slice(0, 16).replace("T", " ")}</td></tr>`).join("")
         : '<tr><td colspan="3" style="color:var(--quiet)">not reviewed</td></tr>';
     const status = b => b.decision ? `${b.decision}${b.label ? " → " + esc(b.label) : ""}${b.via_run ? ` <span style="color:var(--quiet)">(run #${b.via_run})</span>` : ""}`
-        : b.anns.length ? `annotated ${esc(b.anns[0].label)} <span style="color:var(--quiet)">(${esc(b.anns[0].source.replace("manual_", ""))})</span>`
+        : b.anns.length ? `annotated ${esc(b.anns[0].label)} <span style="color:var(--quiet)">(${esc(b.anns[0].source.replace("manual_", ""))}${b.anns[0].confidence != null ? ", confidence " + (+b.anns[0].confidence).toFixed(2) : ""})</span>`
         : '<b style="color:var(--warn)">unlabeled</b>';
     const same = d.boxes.map((b, i) => `<tr${b.current ? ' style="background:var(--pick)"' : ""}><td>${i + 1}${b.current ? " ◀" : ""}</td>
         <td>${b.dets.map(x => `#${x.run_id} ${esc(x.pred_label || "–")} ${(+x.det_conf).toFixed(2)}`).join("<br>") || '<span style="color:var(--quiet)">drawn / annotated only</span>'}</td>
@@ -432,7 +446,8 @@
         <td>${b.anns.filter(a => a.source === "manual_labeler").map(a => `<button class="delAnn" data-ann="${a.ann_id}" title="delete this drawn box">✕</button>`).join("")}</td></tr>`).join("")
         || '<tr><td colspan="4" style="color:var(--quiet)">none</td></tr>';
     $("detail").innerHTML = `<div style="display:flex;justify-content:space-between"><b>#${d.det_id} · ${d.pred_label || "(no label)"}</b>
-        <button id="closeDetail">Close</button></div>
+        <span>${state.classKey && d.system && state.meta.taxa.some(t => t.label === state.classKey && t.system === d.system)
+          ? `<button id="toClass" title="confirmed a ${esc(d.system)}, genus unknown (0)">→ ${esc(state.classKey)}</button> ` : ""}<button id="closeDetail">Close</button></span></div>
       <div style="color:var(--quiet);margin:2px 0 8px">${d.imagename}<br>${d.year || ""} ${d.region || ""} · run #${d.run_id} ${d.model_name || ""} · detector ${(+d.det_conf).toFixed(3)}</div>
       ${ctx}
       <div style="margin-top:6px;font-size:12px">${d.image_status && d.image_status.complete
@@ -448,6 +463,7 @@
       <table><tr><th>#</th><th>detected by run</th><th>status</th><th></th></tr>${same}</table>`;
     $("detail").classList.add("open");
     $("closeDetail").addEventListener("click", closeDetail);
+    if ($("toClass")) $("toClass").addEventListener("click", () => decide("relabeled", state.classKey));
     const bindChips = () => $("chips").querySelectorAll("button").forEach(b => b.addEventListener("click", () => {
       const t = b.dataset.tag; d.tagSet.has(t) ? d.tagSet.delete(t) : d.tagSet.add(t); b.classList.toggle("on"); }));
     bindChips();
@@ -502,13 +518,27 @@
   }
   function showPicker(box, el) {
     const d = state.detail;
-    const labels = state.meta.taxa.filter(t => t.system === d.system).map(t => t.label).slice(0, 9);
+    const sysTaxa = state.meta.taxa.filter(t => t.system === d.system);
+    const cls = sysTaxa.find(t => t.rank === "class");
+    const labels = [...(cls ? [{ key: "0", label: cls.label, title: cls.common_name || "" }] : []),
+                    ...sysTaxa.filter(t => t.rank !== "class").slice(0, 9)
+                              .map((t, i) => ({ key: String(i + 1), label: t.label, title: t.common_name || "" }))];
     state.draft = { box, el, labels };
     $("pickerSlot").innerHTML = `<div id="picker"><b>Label the drawn box:</b><br>
-      ${labels.map((l, i) => `<button data-l="${esc(l)}">${i + 1} ${esc(l)}</button>`).join("")}
+      <label title="how sure you are of this label ([ and ] nudge it)">Confidence
+        <input id="drawConf" type="range" min="0" max="1" step="0.05" value="${drawConf()}">
+        <b id="drawConfVal">${drawConf().toFixed(2)}</b></label><br>
+      ${labels.map(l => `<button data-l="${esc(l.label)}" title="${esc(l.title)}">${l.key} ${esc(l.label)}</button>`).join("")}
       <button id="pickCancel">Esc cancel</button></div>`;
+    $("drawConf").addEventListener("input", e => setDrawConf(+e.target.value));
     $("picker").querySelectorAll("button[data-l]").forEach(b => b.addEventListener("click", () => saveDraw(b.dataset.l)));
     $("pickCancel").addEventListener("click", cancelDraw);
+  }
+  // the drawn-box confidence slider remembers its last value between boxes and visits
+  function drawConf() { const v = parseFloat(store.get("curate.drawConf")); return isNaN(v) ? 1 : v; }
+  function setDrawConf(v) {
+    v = Math.round(Math.min(1, Math.max(0, v)) * 20) / 20; store.set("curate.drawConf", String(v));
+    if ($("drawConf")) $("drawConf").value = v; if ($("drawConfVal")) $("drawConfVal").textContent = v.toFixed(2);
   }
   function cancelDraw() {
     if (state.draft && state.draft.el) state.draft.el.remove();
@@ -519,8 +549,8 @@
     const d = state.detail, box = state.draft.box;
     try {
       await api(`/api/images/${d.image_id}/annotations`, { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ run_id: d.run_id, label, reviewer: $("reviewer").value.trim(), ...box }) });
-      state.draft = null; toast(`Drawn box saved: ${label}`); refreshProgress(); openDetail();
+        body: JSON.stringify({ run_id: d.run_id, label, reviewer: $("reviewer").value.trim(), confidence: drawConf(), ...box }) });
+      state.draft = null; toast(`Drawn box saved: ${label} (confidence ${drawConf().toFixed(2)})`); refreshProgress(); openDetail();
     } catch (e) { toast(e.message, true); }
   }
 

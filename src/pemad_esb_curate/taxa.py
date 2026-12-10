@@ -3,6 +3,10 @@
 Labels are `Genus` or `Genus_species`. A genus-only box (`Cancer`,
 `Henricia`, `Sclerasterias`) is evidence for its genus and never a species of
 its own. `report_level` says how far down estimates are reported.
+
+Above the genera sits one class per system that has one (`Asteroidea` for
+stars): a box labeled with it is a confirmed animal of that system whose genus
+is unknown. It has no genus and is never a parent of the genera.
 """
 from __future__ import annotations
 
@@ -16,6 +20,11 @@ TREE = [
     ("star", "Leptasterias", "species", [("tenera", "slender sea star")]),
     ("star", "Henricia", "genus", []),
     ("star", "Sclerasterias", "genus", []),
+]
+
+# (system, label, common name): a top level above every genus of the system
+CLASSES = [
+    ("star", "Asteroidea", "sea star, genus unknown"),
 ]
 
 # Spellings found in older ground truth, taxonomy JSONs and model outputs.
@@ -32,12 +41,16 @@ ALIASES = {
     "vulgaris": "Asterias_vulgaris",
     "americanus": "Astropecten_americanus",
     "tenera": "Leptasterias_tenera",
+    "starfish": "Asteroidea",
+    "sea_star": "Asteroidea",
+    "star_sp": "Asteroidea",
 }
 
 
 def taxon_rows() -> List[Dict]:
-    """Rows for the `taxa` table, genera first so species can point at them."""
-    rows = []
+    """Rows for the `taxa` table: classes, then genera first so species can point at them."""
+    rows = [dict(system=system, rank="class", label=label, genus=None, species=None, common_name=common,
+                 parent_label=None, report_level="class") for system, label, common in CLASSES]
     for system, genus, report_level, species in TREE:
         rows.append(dict(system=system, rank="genus", label=genus, genus=genus, species=None,
                          common_name=None, parent_label=None, report_level=report_level))

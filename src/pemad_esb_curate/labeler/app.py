@@ -82,7 +82,7 @@ def meta():
                     LEFT JOIN latest_reviews lr ON lr.det_id = d.det_id
                     GROUP BY r.run_id, m.name, m.system, p.name, p.purpose ORDER BY r.run_id""")
     taxa = _rows("SELECT taxon_id, system, rank, label, genus, species, common_name, report_level "
-                 "FROM taxa ORDER BY system, genus, rank, label")
+                 "FROM taxa ORDER BY system, (rank = 'class') DESC, genus, rank, label")
     # years and regions that have detections, for the queue filters
     places = _rows("""SELECT DISTINCT i.year, i.region FROM images i
                       WHERE EXISTS (SELECT 1 FROM detections d WHERE d.image_id = i.image_id)""")
@@ -214,7 +214,7 @@ def _image_boxes(image_id: int, system: str, side: str) -> list:
                      FROM detection_queue q {KNOWN}
                      WHERE q.image_id = %(i)s AND q.system = %(s)s AND q.stereo_side = %(e)s
                      ORDER BY q.det_conf DESC""", p)
-    anns = _rows("""SELECT a.ann_id, t.label, a.x1, a.y1, a.x2, a.y2, a.source, a.annotator, a.det_id
+    anns = _rows("""SELECT a.ann_id, t.label, a.x1, a.y1, a.x2, a.y2, a.source, a.annotator, a.det_id, a.confidence
                     FROM annotations a JOIN taxa t USING (taxon_id)
                     WHERE a.image_id = %(i)s AND t.system = %(s)s AND a.stereo_side = %(e)s
                       AND a.qa_status = 'accepted' ORDER BY a.ann_id""", p)
@@ -232,7 +232,7 @@ def _image_boxes(image_id: int, system: str, side: str) -> list:
         if hit is None:
             hit = {"x1": a["x1"], "y1": a["y1"], "x2": a["x2"], "y2": a["y2"], "dets": [], "anns": []}
             boxes.append(hit)
-        hit["anns"].append({k: a[k] for k in ("ann_id", "label", "source", "annotator")})
+        hit["anns"].append({k: a[k] for k in ("ann_id", "label", "source", "annotator", "confidence")})
     for b in boxes:
         b["labeled"] = bool(b.get("decision") or b["anns"])
         if not b.get("label") and b["anns"]:
@@ -497,6 +497,7 @@ class DrawIn(BaseModel):
     x2: float
     y2: float
     reviewer: str
+    confidence: Optional[float] = None   # the annotator's confidence in the label, 0-1
 
 
 @app.post("/api/images/{image_id}/annotations", status_code=201)
@@ -520,12 +521,15 @@ def draw_box(image_id: int, body: DrawIn):
         x1, x2 = max(0.0, x1), min(float(W), x2); y1, y2 = max(0.0, y1), min(float(H), y2)
     if x2 - x1 < 3 or y2 - y1 < 3:
         raise HTTPException(400, "box too small")
+    if body.confidence is not None and not 0 <= body.confidence <= 1:
+        raise HTTPException(400, "confidence is between 0 and 1")
     row = _rows("""INSERT INTO annotations (image_id, taxon_id, x1, y1, x2, y2, source, source_key, annotator,
-                                            stereo_side)
-                   VALUES (%(i)s, %(t)s, %(x1)s, %(y1)s, %(x2)s, %(y2)s, 'manual_labeler', %(k)s, %(a)s, %(e)s)
+                                            stereo_side, confidence)
+                   VALUES (%(i)s, %(t)s, %(x1)s, %(y1)s, %(x2)s, %(y2)s, 'manual_labeler', %(k)s, %(a)s, %(e)s, %(c)s)
                    RETURNING ann_id""",
                 {"i": image_id, "t": taxon[0]["taxon_id"], "x1": x1, "y1": y1, "x2": x2, "y2": y2,
-                 "k": f"labeler:draw:{uuid.uuid4()}", "a": body.reviewer.strip(), "e": side})
+                 "k": f"labeler:draw:{uuid.uuid4()}", "a": body.reviewer.strip(), "e": side,
+                 "c": body.confidence})
     return {"ann_id": row[0]["ann_id"] if row else None}
 
 

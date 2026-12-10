@@ -33,6 +33,9 @@ CLASS_NAME = {
     "Asterias_forbesi": "asterias_forbesi", "Asterias_vulgaris": "asterias_vulgaris",
     "Astropecten_americanus": "astropecten_americanus", "Leptasterias_tenera": "leptasterias_tenera",
     "Henricia": "henricia", "Sclerasterias": "sclerasterias",
+    # a confirmed star of unknown genus: a real box for the detector, but the
+    # classifier must treat it as unlabeled (ScalTrain has no such class yet)
+    "Asteroidea": "asteroidea",
 }
 
 SPLIT_COLUMNS = {"imagename": "imagename", "year": "year", "lat": "latitude", "lon": "longitude",
