@@ -40,7 +40,7 @@
   .b-confirmed { background:var(--ok); } .b-rejected { background:var(--bad); }
   .b-relabeled { background:var(--acc); } .b-uncertain { background:var(--warn); }
   #more { grid-column:1/-1; margin:6px auto 20px; }
-  aside { width:480px; border-left:1px solid var(--line); background:var(--card); padding:14px 16px;
+  aside { width:min(840px, 62vw); flex:none; border-left:1px solid var(--line); background:var(--card); padding:14px 16px;
           overflow:auto; overscroll-behavior:contain; display:none; }
   aside.open { display:block; }
   #ctxview { overflow:auto; max-height:60vh; background:#111; overscroll-behavior:contain; }
