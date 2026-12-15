@@ -105,6 +105,8 @@
       <option value="reviewed">reviewed</option><option value="all">all</option></select></label>
   <label>Decision <select id="decisionSel"><option value="">(any)</option><option>confirmed</option>
       <option>relabeled</option><option>rejected</option><option>uncertain</option></select></label>
+  <label title="images marked complete (I) for this eye and system">Complete images <select id="completeSel"><option value="">show</option>
+      <option value="exclude">hide</option><option value="only">only</option></select></label>
   <label>Year <select id="yearSel"><option value="">(any)</option></select></label>
   <label>Region <select id="regionSel"><option value="">(any)</option></select></label>
   <label>Tag <select id="tagSel"><option value="">(any)</option></select></label>
@@ -234,6 +236,7 @@
     if ($("decisionSel").value) p.set("decision", $("decisionSel").value);
     if ($("tagSel").value) p.set("tag", $("tagSel").value);
     if ($("yearSel").value) p.set("year", $("yearSel").value);
+    if ($("completeSel").value) p.set("complete", $("completeSel").value);
     if ($("regionSel").value) p.set("region", $("regionSel").value);
     if ($("noteQ").value.trim()) p.set("note", $("noteQ").value.trim());
     if ($("imageQ").value.trim()) p.set("image", $("imageQ").value.trim());
@@ -596,6 +599,12 @@
       await api(`/api/images/${it.image_id}/complete`, { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ run_id: it.run_id, reviewer, complete: !undoIt, force: !!force }) });
       state.items.forEach(x => { if (x.image_id === it.image_id && x.run_id === it.run_id) x.image_complete = !undoIt; });
+      // completing an image whose focused box is reviewed moves on to the next image's first box
+      if (!undoIt && (it.decision || it.known_decision || it.ann_label)) {
+        const same = x => x.image_id === it.image_id && x.system === it.system && x.stereo_side === it.stereo_side;
+        const next = state.items.findIndex((x, j) => j > state.focus && !same(x));
+        if (next >= 0) state.focus = next;
+      }
       toast(undoIt ? "Image no longer marked complete" : "Image marked complete"); render(); refreshProgress();
       if ($("detail").classList.contains("open")) openDetail();
     } catch (e) {

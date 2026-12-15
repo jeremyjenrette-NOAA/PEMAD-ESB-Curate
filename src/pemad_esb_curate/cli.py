@@ -87,6 +87,29 @@ def cmd_export_tags(args):
     print(counts.to_string())
 
 
+def cmd_export_detections(args):
+    """One run's detections as CSV, with whether each box's image is marked
+    complete (same eye and system); --complete exclude / only filters on it."""
+    from . import db
+    conn = db.connect(args.dsn)
+    cond = {"exclude": "AND st.image_id IS NULL", "only": "AND st.image_id IS NOT NULL"}.get(args.complete, "")
+    df = pd.read_sql(f"""
+        SELECT d.det_id, d.run_id, m.system, i.imagename, i.year, i.region,
+               COALESCE(r.stereo_side, 'left') AS stereo_side, d.x1, d.y1, d.x2, d.y2, d.det_conf,
+               pt.label AS predicted, (st.image_id IS NOT NULL) AS image_complete,
+               st.completed_by, st.completed_at
+        FROM detections d JOIN runs r USING (run_id) LEFT JOIN models m USING (model_id)
+        JOIN images i ON i.image_id = d.image_id
+        LEFT JOIN taxa pt ON pt.taxon_id = d.top_taxon_id
+        LEFT JOIN image_status st ON st.image_id = d.image_id AND st.system = m.system
+             AND st.stereo_side = COALESCE(r.stereo_side, 'left') AND st.complete
+        WHERE d.run_id = %(r)s AND d.det_conf >= %(c)s {cond}
+        ORDER BY i.imagename, d.det_conf DESC""", conn, params={"r": args.run_id, "c": args.min_score})
+    df.to_csv(args.out, index=False)
+    print(f"{len(df)} detections on {df['imagename'].nunique()} images -> {args.out} "
+          f"({int(df['image_complete'].sum())} on images marked complete)")
+
+
 def cmd_coverage(args):
     from . import db
     conn = db.connect(args.dsn)
@@ -336,6 +359,14 @@ def build_parser():
     xt.add_argument("--out", default="runs/tagged_boxes.csv")
     xt.add_argument("--tag", help="only boxes with this tag, e.g. predation")
     xt.set_defaults(func=cmd_export_tags)
+
+    xd = sub.add_parser("export-detections", help="one run's detections as CSV, filtered on image completeness")
+    xd.add_argument("run_id", type=int)
+    xd.add_argument("--complete", choices=["any", "exclude", "only"], default="any",
+                    help="exclude: drop boxes on images marked complete; only: keep just those")
+    xd.add_argument("--min-score", type=float, default=0.0)
+    xd.add_argument("--out", default="runs/detections.csv")
+    xd.set_defaults(func=cmd_export_detections)
 
     sub.add_parser("coverage", help="annotation counts by system, region, year and label").set_defaults(
         func=cmd_coverage)

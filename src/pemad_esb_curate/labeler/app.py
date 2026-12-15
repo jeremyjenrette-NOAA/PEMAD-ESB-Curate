@@ -92,7 +92,7 @@ def meta():
 
 
 def _filters(run_id, compare_run_id, system, label, status, decision, tag, min_score, max_score, year, region,
-             note=None, image=None):
+             note=None, image=None, complete=None):
     where = ["q.det_conf BETWEEN %(min_score)s AND %(max_score)s"]
     p = {"min_score": min_score, "max_score": max_score}
     if run_id is not None:
@@ -117,6 +117,12 @@ def _filters(run_id, compare_run_id, system, label, status, decision, tag, min_s
         where.append("q.imagename ILIKE %(image)s"); p["image"] = f"%{image.strip()}%"
     if year is not None:
         where.append("q.year = %(year)s"); p["year"] = year
+    # image marked complete (image_status, same eye and system): hide those
+    # boxes, or show only them
+    if complete == "exclude":
+        where.append("ist.image_id IS NULL")
+    elif complete == "only":
+        where.append("ist.image_id IS NOT NULL")
     if region == "none":   # images with no position on record yet
         where.append("q.region IS NULL")
     elif region:
@@ -250,9 +256,10 @@ def detections(run_id: Optional[int] = None, compare_run_id: Optional[int] = Non
                tag: Optional[str] = None, note: Optional[str] = None,
                min_score: float = 0.0, max_score: float = 1.0,
                year: Optional[int] = None, region: Optional[str] = None, image: Optional[str] = None,
+               complete: Optional[str] = Query(None, pattern="^(exclude|only)$"),
                sort: str = "score_desc", limit: int = Query(120, le=1000), offset: int = 0):
     base, p, other_cols = _filters(run_id, compare_run_id, system, label, status, decision, tag,
-                                   min_score, max_score, year, region, note, image)
+                                   min_score, max_score, year, region, note, image, complete)
     p.update(limit=limit, offset=offset)
     total = _rows(f"SELECT count(*) AS n {base}", p)[0]["n"]
     item_base = base.replace("FROM detection_queue q ", f"FROM detection_queue q {UNC} ", 1)
