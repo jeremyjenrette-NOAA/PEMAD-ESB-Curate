@@ -64,21 +64,31 @@ def cmd_load_annotations(args):
 
 
 def cmd_export_tags(args):
-    """Every tagged or noted box (latest review per detection) with where and when it was seen."""
+    """Every tagged or noted box with where and when it was seen: the latest review
+    per detection (kind = review) and annotations tagged themselves, such as
+    original training boxes (kind = annotation)."""
     from . import db
     conn = db.connect(args.dsn)
     df = pd.read_sql("""
-        SELECT rv.det_id, d.run_id, m.name AS model, m.system, i.imagename, i.year, i.region,
+        SELECT 'review' AS kind, rv.det_id, NULL::bigint AS ann_id, d.run_id, m.name AS model, m.system, i.imagename, i.year, i.region,
                i.lat, i.lon, i.cell_lat, i.cell_lon, i.bottom_depth_m, i.ts,
                COALESCE(r.stereo_side, 'left') AS stereo_side, d.x1, d.y1, d.x2, d.y2, d.det_conf,
-               pt.label AS predicted, rv.decision, ct.label AS corrected,
+               pt.label AS predicted, rv.decision::text AS decision, ct.label AS corrected,
                array_to_string(rv.tags, ';') AS tags, rv.notes, rv.reviewer, rv.reviewed_at
         FROM (SELECT DISTINCT ON (det_id) * FROM reviews ORDER BY det_id, reviewed_at DESC, review_id DESC) rv
         JOIN detections d USING (det_id) JOIN runs r USING (run_id) LEFT JOIN models m USING (model_id)
         JOIN images i ON i.image_id = d.image_id
         LEFT JOIN taxa pt ON pt.taxon_id = d.top_taxon_id LEFT JOIN taxa ct ON ct.taxon_id = rv.corrected_taxon_id
         WHERE cardinality(rv.tags) > 0 OR rv.notes IS NOT NULL
-        ORDER BY i.year, i.imagename, rv.det_id""", conn)
+        UNION ALL
+        SELECT 'annotation', a.det_id, a.ann_id, NULL, NULL, t.system, i.imagename, i.year, i.region,
+               i.lat, i.lon, i.cell_lat, i.cell_lon, i.bottom_depth_m, i.ts,
+               a.stereo_side, a.x1, a.y1, a.x2, a.y2, NULL, NULL, a.source, t.label,
+               array_to_string(a.tags, ';'), a.notes, a.annotator, a.created_at
+        FROM annotations a JOIN images i USING (image_id) JOIN taxa t USING (taxon_id)
+        WHERE (cardinality(a.tags) > 0 OR a.notes IS NOT NULL) AND a.qa_status = 'accepted'
+        ORDER BY year, imagename, det_id, ann_id""", conn)
+    df[["det_id", "ann_id", "run_id"]] = df[["det_id", "ann_id", "run_id"]].astype("Int64")
     if args.tag:
         df = df[df["tags"].str.split(";").apply(lambda t: args.tag in t)]
     df.to_csv(args.out, index=False)

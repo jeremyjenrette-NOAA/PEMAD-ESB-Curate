@@ -109,8 +109,12 @@ def _filters(run_id, compare_run_id, system, label, status, decision, tag, min_s
         where.append("(k.known_decision IS NOT NULL OR k.ann_label IS NOT NULL)")
     if decision:   # latest decision on this box, here or carried over from another run
         where.append("k.known_decision = %(decision)s"); p["decision"] = decision
-    if tag:
-        where.append("%(tag)s = ANY(lr.tags)"); p["tag"] = tag
+    if tag:   # on this box's latest review, or on an annotation covering the box (an original box, say)
+        where.append("""(%(tag)s = ANY(lr.tags) OR EXISTS (
+            SELECT 1 FROM annotations ta WHERE ta.image_id = q.image_id AND ta.stereo_side = q.stereo_side
+              AND ta.qa_status = 'accepted' AND %(tag)s = ANY(ta.tags)
+              AND box_iou(q.x1, q.y1, q.x2, q.y2, ta.x1, ta.y1, ta.x2, ta.y2) >= 0.5))""")
+        p["tag"] = tag
     if note:   # words in this box's latest note
         where.append("lr.notes ILIKE %(note)s"); p["note"] = f"%{note.strip()}%"
     if image and image.strip():   # any part of the image name
@@ -222,7 +226,8 @@ def _image_boxes(image_id: int, system: str, side: str) -> list:
                      FROM detection_queue q {KNOWN}
                      WHERE q.image_id = %(i)s AND q.system = %(s)s AND q.stereo_side = %(e)s
                      ORDER BY q.det_conf DESC""", p)
-    anns = _rows("""SELECT a.ann_id, t.label, a.x1, a.y1, a.x2, a.y2, a.source, a.annotator, a.det_id, a.confidence
+    anns = _rows("""SELECT a.ann_id, t.label, a.x1, a.y1, a.x2, a.y2, a.source, a.annotator, a.det_id, a.confidence,
+                           a.tags, a.notes
                     FROM annotations a JOIN taxa t USING (taxon_id)
                     WHERE a.image_id = %(i)s AND t.system = %(s)s AND a.stereo_side = %(e)s
                       AND a.qa_status = 'accepted' ORDER BY a.ann_id""", p)
@@ -240,9 +245,10 @@ def _image_boxes(image_id: int, system: str, side: str) -> list:
         if hit is None:
             hit = {"x1": a["x1"], "y1": a["y1"], "x2": a["x2"], "y2": a["y2"], "dets": [], "anns": []}
             boxes.append(hit)
-        hit["anns"].append({k: a[k] for k in ("ann_id", "label", "source", "annotator", "confidence")})
+        hit["anns"].append({k: a[k] for k in ("ann_id", "label", "source", "annotator", "confidence", "tags", "notes")})
     for b in boxes:
         b["labeled"] = bool(b.get("decision") or b["anns"])
+        b["ann_tags"] = sorted({t for a in b["anns"] for t in (a["tags"] or [])})
         if not b.get("label") and b["anns"]:
             b["label"] = b["anns"][0]["label"]
     return boxes
@@ -339,6 +345,14 @@ def detection(det_id: int):
                                WHERE r.det_id = %(d)s ORDER BY r.reviewed_at DESC, r.review_id DESC""",
                             {"d": det_id})
     item["boxes"] = _image_boxes(item["image_id"], item["system"], item["stereo_side"])
+    # the other system's boxes on the same eye (a star on a crab's image, say), so
+    # their tags (predation) can be seen and set from either queue
+    item["other_anns"] = _rows("""SELECT a.ann_id, t.label, t.system, a.x1, a.y1, a.x2, a.y2, a.source, a.annotator,
+                                         a.confidence, a.tags, a.notes
+                                  FROM annotations a JOIN taxa t USING (taxon_id)
+                                  WHERE a.image_id = %(i)s AND a.stereo_side = %(e)s AND a.qa_status = 'accepted'
+                                    AND t.system IS DISTINCT FROM %(s)s ORDER BY a.ann_id""",
+                               {"i": item["image_id"], "e": item["stereo_side"], "s": item["system"]})
     for b in item["boxes"]:
         b["current"] = any(d["det_id"] == det_id for d in b["dets"])
     st = _rows("""SELECT complete, completed_by, completed_at, stereo_side FROM image_status
@@ -573,9 +587,25 @@ def edit_note(review_id: int, body: NoteIn):
     return rows[0]
 
 
+@app.patch("/api/annotations/{ann_id}")
+def tag_annotation(ann_id: int, body: NoteIn):
+    """Set the notes and tags of an annotation itself: how an original box (one no
+    detection review covers, such as a star24 training box) carries predation and
+    the other tags. Reviewed detections keep theirs on the review."""
+    rows = _rows("UPDATE annotations SET notes = %(n)s, tags = %(t)s WHERE ann_id = %(a)s "
+                 "RETURNING ann_id, notes, tags",
+                 {"n": (body.notes or "").strip() or None, "t": _clean_tags(body.tags), "a": ann_id})
+    if not rows:
+        raise HTTPException(404, "no such annotation")
+    return rows[0]
+
+
 @app.get("/api/tags")
 def tags():
-    used = _rows("SELECT t AS tag, count(*) AS n FROM reviews, unnest(tags) t GROUP BY t ORDER BY n DESC")
+    used = _rows("""SELECT tag, count(*) AS n FROM (
+                        SELECT unnest(tags) AS tag FROM reviews
+                        UNION ALL SELECT unnest(tags) FROM annotations) x
+                     GROUP BY tag ORDER BY n DESC""")
     preset = [t for t in TAGS if t not in {u["tag"] for u in used}]
     return {"preset": list(TAGS), "used": used + [{"tag": t, "n": 0} for t in preset]}
 

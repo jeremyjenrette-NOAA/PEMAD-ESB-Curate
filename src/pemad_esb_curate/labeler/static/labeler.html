@@ -52,6 +52,7 @@
   #ctxwrap .box.done { border:1px solid #5fd38a; }
   #ctxwrap .box.drawn { border:2px solid #5fd38a; }
   #ctxwrap .box.draft { border:2px dashed #fff; }
+  #ctxwrap .box.xsys { border:1px dashed #b98cff; }
   #ctxwrap .box span { position:absolute; left:-1px; top:-15px; font-size:10px; line-height:13px; padding:0 3px;
                        background:rgba(0,0,0,.7); color:#fff; white-space:nowrap; }
   #ctxwrap.drawing { cursor:crosshair; }
@@ -127,7 +128,7 @@
   with predation on, <b>S/K/D</b> record the prey instead · <b>P</b> tag predation · <b>N</b> note · <b>+/−</b> zoom context ·
   <b>1–9</b> relabel (<span id="labelKeys"></span>)<span id="classKeyHelp"></span> · <b>Space</b> select · <b>A</b> select all ·
   <b>Enter</b> details · <b>Esc</b> close. With cards selected, a key applies to all of them.
-  Select with the ☐ box, <b>⌘/Ctrl-click</b>, or <b>Shift-click</b> for a range.</div>
+  Select with the ☐ box, <b>⌘/Ctrl-click</b>, or <b>Shift-click</b> for a range. In the details, 🏷 tags an original or drawn box itself.</div>
 <div id="selbar"><b id="selCount"></b>
   <button class="ok" id="bulkConfirm" title="C">✓ Confirm selected</button>
   <button class="bad" id="bulkReject" title="X">✗ Reject selected</button>
@@ -430,12 +431,14 @@
     const pct = (v, total) => total ? (100 * v / total).toFixed(2) + "%" : "0";
     const boxStyle = b => `left:${pct(b.x1, W)};top:${pct(b.y1, H)};width:${pct(b.x2 - b.x1, W)};height:${pct(b.y2 - b.y1, H)}`;
     const others = d.boxes.map((b, i) => b.current ? "" : `<div class="box ${b.labeled ? (b.dets.length ? "done" : "drawn") : "other"}"
-        style="${boxStyle(b)}"><span>${i + 1}${b.label ? " " + esc(b.label) : ""}</span></div>`).join("");
+        style="${boxStyle(b)}"><span>${i + 1}${b.label ? " " + esc(b.label) : ""}${(b.ann_tags || []).length ? " · " + esc(b.ann_tags.join(", ")) : ""}</span></div>`).join("");
+    const oa = d.other_anns || [];
+    const otherSys = oa.map(a => `<div class="box xsys" style="${boxStyle(a)}"><span>${esc(a.label)}${(a.tags || []).length ? " · " + esc(a.tags.join(", ")) : ""}</span></div>`).join("");
     const ctx = d.eye_width || d.context_path ? `<div style="display:flex;gap:8px;align-items:center;font-size:12px;color:var(--quiet);margin-bottom:4px">
         Zoom <input id="zoom" type="range" min="1" max="8" step="0.25" value="${state.zoom}"> <span id="zoomVal">${state.zoom.toFixed(2)}×</span>
         <span>(+/− keys, or pinch over the image)</span>
         <button id="drawBtn" style="margin-left:auto" title="draw a box the detector missed (R)">Draw box</button></div><div id="ctxview"><div id="ctxwrap"><img src="/media/context/${d.run_id}/${d.image_id}" alt="context">
-        ${W ? `<div class="box" style="${boxStyle(d)}"></div>${others}` : ""}</div></div>
+        ${W ? `<div class="box" style="${boxStyle(d)}"></div>${others}${otherSys}` : ""}</div></div>
         ${W ? "" : '<div style="color:var(--quiet)">image size unknown: run curate backfill to draw boxes</div>'}` : "<p>No context image.</p>";
     const genusP = {}; d.probs.filter(p => p.rank === "genus").forEach(p => genusP[p.genus] = +p.prob);
     const probs = d.probs.filter(p => p.rank === "genus" || (genusP[p.genus] ?? 1) >= 0.01).map(p => `<tr><td>${p.rank === "genus" ? "<b>" + p.label + "</b>" : "&nbsp;&nbsp;" + p.label}</td>
@@ -459,8 +462,9 @@
         : '<b style="color:var(--warn)">unlabeled</b>';
     const same = d.boxes.map((b, i) => `<tr${b.current ? ' style="background:var(--pick)"' : ""}><td>${i + 1}${b.current ? " ◀" : ""}</td>
         <td>${b.dets.map(x => `#${x.run_id} ${esc(x.pred_label || "–")} ${(+x.det_conf).toFixed(2)}`).join("<br>") || '<span style="color:var(--quiet)">drawn / annotated only</span>'}</td>
-        <td>${status(b)}</td>
-        <td>${b.anns.filter(a => a.source === "manual_labeler").map(a => `<button class="delAnn" data-ann="${a.ann_id}" title="delete this drawn box">✕</button>`).join("")}</td></tr>`).join("")
+        <td>${status(b)}${b.anns.filter(a => (a.tags || []).length || a.notes).map(a =>
+            `<div>${(a.tags || []).map(t => `<span class="tagchip">${esc(t)}</span>`).join("")}${a.notes ? `<span style="color:var(--quiet)"> ${esc(a.notes)}</span>` : ""}</div>`).join("")}</td>
+        <td style="white-space:nowrap">${b.anns.filter(a => !a.source.startsWith("review_")).map(a => `<button class="tagAnn" data-ann="${a.ann_id}" title="tags and notes on this ${esc(a.source.replace("manual_", ""))} box (predation, ...)">🏷</button>`).join("")}${b.anns.filter(a => a.source === "manual_labeler").map(a => `<button class="delAnn" data-ann="${a.ann_id}" title="delete this drawn box">✕</button>`).join("")}</td></tr>`).join("")
         || '<tr><td colspan="4" style="color:var(--quiet)">none</td></tr>';
     $("detail").innerHTML = `<div style="display:flex;justify-content:space-between"><b>#${d.det_id} · ${d.pred_label || "(no label)"}</b>
         <span>${state.classKey && d.system && state.meta.taxa.some(t => t.label === state.classKey && t.system === d.system)
@@ -477,7 +481,14 @@
       <h3>Review history</h3><table>${hist}</table>
       <h3>Boxes on this image (${esc(d.system || "")}, ${esc(d.stereo_side || "")} eye)</h3>
       <div style="color:var(--quiet);font-size:12px">Each row is one physical box: detections from every run that overlap it, and any annotation on it.</div>
-      <table><tr><th>#</th><th>detected by run</th><th>status</th><th></th></tr>${same}</table>`;
+      <table><tr><th>#</th><th>detected by run</th><th>status</th><th></th></tr>${same}</table>
+      ${oa.length ? `<h3>Other systems' boxes on this image</h3>
+      <div style="color:var(--quiet);font-size:12px">Annotations of another system on the same eye (purple, dashed), e.g. a star on a crab image. 🏷 sets their tags.</div>
+      <table><tr><th>label</th><th>source</th><th>tags</th><th></th></tr>${oa.map(a => `<tr><td>${esc(a.label)}</td>
+        <td>${esc(a.source.replace("manual_", ""))}${a.annotator ? " · " + esc(a.annotator) : ""}</td>
+        <td>${(a.tags || []).map(t => `<span class="tagchip">${esc(t)}</span>`).join("")}${a.notes ? `<span style="color:var(--quiet)"> ${esc(a.notes)}</span>` : ""}</td>
+        <td>${a.source.startsWith("review_") ? "" : `<button class="tagAnn" data-ann="${a.ann_id}" title="tags and notes on this box">🏷</button>`}</td></tr>`).join("")}</table>` : ""}
+      <div id="annTagSlot"></div>`;
     $("detail").classList.add("open");
     $("closeDetail").addEventListener("click", closeDetail);
     if ($("toClass")) $("toClass").addEventListener("click", () => decide("relabeled", state.classKey));
@@ -497,6 +508,7 @@
         toast("Note saved"); loadTags(); render(); } catch (e) { toast(e.message, true); }
     });
     if ($("drawBtn")) $("drawBtn").addEventListener("click", startDraw);
+    $("detail").querySelectorAll(".tagAnn").forEach(b => b.addEventListener("click", () => editAnnTags(d, +b.dataset.ann)));
     $("detail").querySelectorAll(".delAnn").forEach(b => b.addEventListener("click", async () => {
       try { await api(`/api/annotations/${b.dataset.ann}`, { method: "DELETE" }); toast("Drawn box deleted");
             refreshProgress(); openDetail(); } catch (e) { toast(e.message, true); } }));
@@ -506,6 +518,36 @@
         setZoom(state.zoom * Math.exp(-e.deltaY / 200)); }, { passive: false });
       setZoom(state.zoom);
     }
+  }
+
+  // ---- tags and notes on an annotation itself (an original or drawn box) ----
+  function editAnnTags(d, annId) {
+    const bi = d.boxes.findIndex(b => b.anns.some(a => a.ann_id === annId));
+    const a = bi >= 0 ? d.boxes[bi].anns.find(x => x.ann_id === annId) : (d.other_anns || []).find(x => x.ann_id === annId);
+    if (!a) return;
+    const name = bi >= 0 ? `Box ${bi + 1}` : `${a.system} box`;
+    const set = new Set(a.tags || []);
+    const chips = () => [...new Set([...state.tags, ...set])].map(t =>
+      `<button class="tagchip${set.has(t) ? " on" : ""}" data-tag="${esc(t)}">${esc(t)}</button>`).join("");
+    $("annTagSlot").innerHTML = `<div id="picker"><b>${esc(name)}: ${esc(a.label)}</b>
+        <span style="color:var(--quiet)">(${esc(a.source.replace("manual_", ""))}${a.annotator ? ", " + esc(a.annotator) : ""})</span>
+        <div id="annChips">${chips()}</div>
+        <textarea id="annNote" placeholder="note on this box">${esc(a.notes || "")}</textarea>
+        <div style="display:flex;gap:6px;margin-top:4px"><input id="annNewTag" size="14" placeholder="new tag">
+          <button class="primary" id="annSave">Save</button><button id="annCancel">Cancel</button></div></div>`;
+    const bind = () => $("annChips").querySelectorAll("button").forEach(b => b.addEventListener("click", () => {
+      const t = b.dataset.tag; set.has(t) ? set.delete(t) : set.add(t); b.classList.toggle("on"); }));
+    bind();
+    $("annNewTag").addEventListener("keydown", e => { if (e.key !== "Enter") return;
+      const t = e.target.value.trim().toLowerCase().replace(/\s+/g, "_"); if (!t) return;
+      set.add(t); e.target.value = ""; $("annChips").innerHTML = chips(); bind(); });
+    $("annCancel").addEventListener("click", () => $("annTagSlot").innerHTML = "");
+    $("annSave").addEventListener("click", async () => {
+      try { await api(`/api/annotations/${annId}`, { method: "PATCH", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ notes: $("annNote").value, tags: [...set] }) });
+        toast(`${name} tags saved`); loadTags(); openDetail(); } catch (e) { toast(e.message, true); }
+    });
+    $("annTagSlot").scrollIntoView({ block: "nearest" });
   }
 
   // ---- drawing a missed box on the context image (eye pixel coordinates) ----
