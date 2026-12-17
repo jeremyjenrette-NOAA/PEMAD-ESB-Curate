@@ -92,7 +92,7 @@ def meta():
 
 
 def _filters(run_id, compare_run_id, system, label, status, decision, tag, min_score, max_score, year, region,
-             note=None, image=None, complete=None):
+             note=None, image=None, complete=None, started=None):
     where = ["q.det_conf BETWEEN %(min_score)s AND %(max_score)s"]
     p = {"min_score": min_score, "max_score": max_score}
     if run_id is not None:
@@ -127,6 +127,22 @@ def _filters(run_id, compare_run_id, system, label, status, decision, tag, min_s
         where.append("ist.image_id IS NULL")
     elif complete == "only":
         where.append("ist.image_id IS NOT NULL")
+    # image already started: some box on it (same eye and system, any run) has a
+    # review, or a box was drawn in the labeler. Original annotations don't
+    # count, so training images aren't all "started". With status=unreviewed
+    # this lists the boxes still left on images partly audited.
+    if started in ("only", "exclude"):
+        where.append(("" if started == "only" else "NOT ") + """(EXISTS (
+            SELECT 1 FROM detections sd JOIN runs sr ON sr.run_id = sd.run_id
+              JOIN models sm ON sm.model_id = sr.model_id
+            WHERE sd.image_id = q.image_id AND COALESCE(sr.stereo_side, 'left') = q.stereo_side
+              AND sm.system IS NOT DISTINCT FROM q.system
+              AND EXISTS (SELECT 1 FROM reviews srv WHERE srv.det_id = sd.det_id))
+          OR EXISTS (
+            SELECT 1 FROM annotations sa JOIN taxa st ON st.taxon_id = sa.taxon_id
+            WHERE sa.image_id = q.image_id AND sa.stereo_side = q.stereo_side
+              AND sa.source = 'manual_labeler' AND sa.qa_status = 'accepted'
+              AND st.system IS NOT DISTINCT FROM q.system))""")
     if region == "none":   # images with no position on record yet
         where.append("q.region IS NULL")
     elif region:
@@ -263,9 +279,10 @@ def detections(run_id: Optional[int] = None, compare_run_id: Optional[int] = Non
                min_score: float = 0.0, max_score: float = 1.0,
                year: Optional[int] = None, region: Optional[str] = None, image: Optional[str] = None,
                complete: Optional[str] = Query(None, pattern="^(exclude|only)$"),
+               started: Optional[str] = Query(None, pattern="^(exclude|only)$"),
                sort: str = "score_desc", limit: int = Query(120, le=1000), offset: int = 0):
     base, p, other_cols = _filters(run_id, compare_run_id, system, label, status, decision, tag,
-                                   min_score, max_score, year, region, note, image, complete)
+                                   min_score, max_score, year, region, note, image, complete, started)
     p.update(limit=limit, offset=offset)
     total = _rows(f"SELECT count(*) AS n {base}", p)[0]["n"]
     item_base = base.replace("FROM detection_queue q ", f"FROM detection_queue q {UNC} ", 1)

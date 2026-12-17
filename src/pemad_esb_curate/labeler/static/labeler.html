@@ -108,6 +108,8 @@
       <option>relabeled</option><option>rejected</option><option>uncertain</option></select></label>
   <label title="images marked complete (I) for this eye and system">Complete images <select id="completeSel"><option value="">show</option>
       <option value="exclude">hide</option><option value="only">only</option></select></label>
+  <label title="images where at least one box (this eye and system, any run) is already reviewed or drawn; with status unreviewed this lists what is left on images you have started">Started images <select id="startedSel"><option value="">show</option>
+      <option value="only">only (finish them)</option><option value="exclude">hide</option></select></label>
   <label>Year <select id="yearSel"><option value="">(any)</option></select></label>
   <label>Region <select id="regionSel"><option value="">(any)</option></select></label>
   <label>Tag <select id="tagSel"><option value="">(any)</option></select></label>
@@ -226,6 +228,9 @@
         $("imageList").innerHTML = rows.map(r => `<option value="${esc(r.imagename)}">${r.n} detection(s)</option>`).join("");
       } catch (err) { /* older server */ } }, 250); });
     $("imageQ").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); load(false); } });
+    $("startedSel").addEventListener("change", () => {   // finishing started images: their remaining boxes, image by image
+      if ($("startedSel").value === "only") { $("statusSel").value = "unreviewed"; $("sort").value = "image"; }
+    });
     load(false);
   }
 
@@ -238,6 +243,7 @@
     if ($("tagSel").value) p.set("tag", $("tagSel").value);
     if ($("yearSel").value) p.set("year", $("yearSel").value);
     if ($("completeSel").value) p.set("complete", $("completeSel").value);
+    if ($("startedSel").value) p.set("started", $("startedSel").value);
     if ($("regionSel").value) p.set("region", $("regionSel").value);
     if ($("noteQ").value.trim()) p.set("note", $("noteQ").value.trim());
     if ($("imageQ").value.trim()) p.set("image", $("imageQ").value.trim());
